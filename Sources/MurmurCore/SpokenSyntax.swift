@@ -7,7 +7,7 @@ import Foundation
 public enum SpokenSyntax {
     /// Slash commands of Claude Code, Codex and similar CLIs.
     public static let slashCommands: Set<String> = [
-        "model", "compact", "clear", "init", "help", "review", "config", "cost", "memory", "permissions",
+        "advisor", "model", "compact", "clear", "init", "help", "review", "config", "cost", "memory", "permissions",
         "resume", "agents", "mcp", "hooks", "login", "logout", "status", "doctor", "export", "context",
         "rewind", "plugin", "plugins", "skills", "add-dir", "terminal-setup", "statusline", "usage", "ide",
         "security-review", "vim", "approvals", "diff", "fast", "loop", "output-style", "upgrade", "bug",
@@ -27,11 +27,36 @@ public enum SpokenSyntax {
         "plist": "plist", "lock": "lock", "log": "log", "xcconfig": "xcconfig", "mcp": "mcp",
     ]
 
-    /// Works word by word (whitespace-separated), so prose is never touched.
+    private static let spokenCommand = try! NSRegularExpression(
+        pattern: #"(?i)\bslash[ \t]+("# + slashCommands.sorted().joined(separator: "|") + #")(?![\w/-])"#
+    )
+    private static let compressedCSV = try! NSRegularExpression(
+        pattern: #"(?i)(?<!\S)([\w~./-]+(?:[ \t]+underscore[ \t]+[\w-]+)*)[ \t]+dot[ \t]+c[ \t]*s[ \t]*v[ \t]+dot[ \t]+g[ \t]*z\b"#
+    )
+
     public static func apply(_ text: String) -> String {
+        let range = NSRange(text.startIndex..., in: text)
+        var formatted = spokenCommand.stringByReplacingMatches(in: text, range: range, withTemplate: "/$1")
+        // A slash or underscore identifies an existing path. A plain basename needs
+        // an explicit file cue, so spelling out letters in prose stays untouched.
+        let input = formatted
+        for match in compressedCSV.matches(in: input, range: NSRange(input.startIndex..., in: input)).reversed() {
+            guard let nameRange = Range(match.range(at: 1), in: input),
+                  let fullRange = Range(match.range, in: formatted) else { continue }
+            let name = String(input[nameRange])
+            let anchored = name.contains("/") || name.contains("_") || name.contains(" ")
+                || name.hasPrefix(".") || input[..<nameRange.lowerBound].range(
+                    of: #"(?i)\b(?:file|filename|save as|save that as|save it as)[ \t]+$"#, options: .regularExpression
+                ) != nil
+            if anchored {
+                let basename = name.replacingOccurrences(of: #"(?i)[ \t]+underscore[ \t]+"#,
+                                                          with: "_", options: .regularExpression)
+                formatted.replaceSubrange(fullRange, with: basename + ".csv.gz")
+            }
+        }
         var output = ""
         var word = ""
-        for ch in text {
+        for ch in formatted {
             if ch.isWhitespace {
                 output += fixWord(word) + String(ch)
                 word = ""
@@ -88,7 +113,7 @@ public enum SpokenSyntax {
             return parts.enumerated().map { index, part in
                 // The name before the first dot keeps its case (~/Library, README); dot
                 // folders and extensions are mapped/lowercased when known.
-                guard index > 0 || parts.count == 1 else { return part }
+                guard index > 0 else { return part }
                 return pathParts[part.lowercased()] ?? part
             }.joined(separator: ".")
         }

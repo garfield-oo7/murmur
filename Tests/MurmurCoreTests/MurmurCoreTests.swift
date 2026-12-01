@@ -84,10 +84,18 @@ private let vocabulary = Vocabulary(text: """
     @Test(arguments: [
         ("Open Tilda/.Claude/settings.Jason", "Open ~/.claude/settings.json"),
         ("check Hilda/project/murmur.", "check ~/project/murmur."),
+        ("Run slash advisor, then Run/advisor.", "Run /advisor, then Run /advisor."),
+        ("Ask my advisor about the slash in that URL.", "Ask my advisor about the slash in that URL."),
+        ("Save that as blind underscore start dot C S V dot G Z.", "Save that as blind_start.csv.gz."),
+        ("Read ~/MixedCase/Table dot CSV dot GZ.", "Read ~/MixedCase/Table.csv.gz."),
+        ("The file Table dot C S V dot G Z is ready.", "The file Table.csv.gz is ready."),
+        ("Say dot C S V dot G Z out loud.", "Say dot C S V dot G Z out loud."),
+        ("Keep .env, README.md and ~/.claude.", "Keep .env, README.md and ~/.claude."),
         ("Run/model and switch it", "Run /model and switch it"),
         ("Use/compact then/clear,", "Use /compact then /clear,"),
         ("Set /Model to Opus.", "Set /model to Opus."),
         ("Read input/output and/or docs.", "Read input/output and/or docs."),
+        ("Read ~/Local/Git/Report.JSON.", "Read ~/Local/Git/Report.json."),
         ("See ~/Library/Application.", "See ~/Library/Application."),
     ])
     func formats(heard: String, expected: String) {
