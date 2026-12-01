@@ -124,12 +124,7 @@ enum CommandLineTool {
         let kind = TranscriptionEngine.Kind.current
         for file in options.files {
             let module = TranscriptionEngine.makeModule(kind)
-            let analyzer = SpeechAnalyzer(modules: [module], options: TranscriptionEngine.options)
-            if module is DictationTranscriber {
-                let context = AnalysisContext()
-                context.contextualStrings[.general] = vocabulary.terms
-                try await analyzer.setContext(context)
-            }
+            let analyzer = try await TranscriptionEngine.makeAnalyzer(for: module, vocabulary: vocabulary)
             let collector = Task {
                 var transcript = LiveTranscript()
                 for try await segment in TranscriptionEngine.results(of: module) { transcript.add(segment) }

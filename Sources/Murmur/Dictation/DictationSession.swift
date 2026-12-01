@@ -43,10 +43,6 @@ final class DictationSession {
         self.testAudio = testAudio
     }
 
-    /// Fresh per-dictation analyzers only get a short list: every term costs ~3.5 ms
-    /// of setup. The user's own terms come first.
-    private static let freshAnalyzerTermLimit = 100
-
     /// Called on the main actor when the microphone delivers its first audio.
     var onMicLive: (() -> Void)?
     /// Called as words are recognized, with settled text and the current guess, both
@@ -75,7 +71,7 @@ final class DictationSession {
         timings.captureStart = ContinuousClock.now - t
         timings.source = source.name
 
-        // The shared analyzer has the whole vocabulary compiled in and costs nothing to
+        // The shared analyzer has the recognition hints compiled in and costs nothing to
         // start. It needs timestamps that keep increasing, i.e. the capture provider.
         if module is DictationTranscriber, source is CaptureSource,
            let recognizer, let run = recognizer.begin(source.pipe.stream) {
@@ -88,14 +84,8 @@ final class DictationSession {
     }
 
     private func startFreshAnalyzer(input: some AsyncSequence<AnalyzerInput, Never> & Sendable) async throws {
-        let analyzer = SpeechAnalyzer(modules: [module], options: TranscriptionEngine.options)
+        let analyzer = try await TranscriptionEngine.makeAnalyzer(for: module, vocabulary: vocabulary)
         self.analyzer = analyzer
-        if module is DictationTranscriber, !vocabulary.terms.isEmpty {
-            let priority = vocabulary.userTerms + vocabulary.terms.filter { !vocabulary.userTerms.contains($0) }
-            let context = AnalysisContext()
-            context.contextualStrings[.general] = Array(priority.prefix(Self.freshAnalyzerTermLimit))
-            try await analyzer.setContext(context)
-        }
         let t = ContinuousClock.now
         try await analyzer.prepareToAnalyze(in: await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module]))
         timings.prepare = ContinuousClock.now - t

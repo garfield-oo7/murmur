@@ -122,7 +122,7 @@ echo "open a board request" | .build/debug/Murmur --canonicalize --user-vocabula
 /usr/bin/log stream --info --predicate 'subsystem == "io.github.garfield-oo7.Murmur"'
 ```
 
-`--transcribe` compiles the full vocabulary first, so it takes under a second. The app does that once at launch.
+`--transcribe` uses the same 100 or fewer short recognition hints as both live dictation paths. User terms take priority. All vocabulary rules still apply to the recognized text.
 
 ## Repo layout
 - `Package.swift`: SwiftPM package (no Xcode project)

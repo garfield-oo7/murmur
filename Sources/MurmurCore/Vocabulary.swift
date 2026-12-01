@@ -16,8 +16,19 @@ public struct Vocabulary: Sendable {
     public private(set) var terms: [String] = []
     /// Terms from the user's own file, which get priority where the list must be short.
     public private(set) var userTerms: [String] = []
-    /// Changes whenever the term list does; used to know when to recompile.
-    public var fingerprint: String { "\(terms.count):\(terms.joined(separator: "\n").hashValue)" }
+    private var preferredHints: [String] = []
+
+    /// User entries take priority, including terms also in the bundled list.
+    /// The bundled file puts recent jargon before lower-frequency terms.
+    public var contextualStrings: [String] {
+        var seen: Set<String> = []
+        var hints: [String] = []
+        for term in userTerms + preferredHints + terms where term.count <= 64 && term.split(whereSeparator: \.isWhitespace).count <= 4 {
+            if seen.insert(term.lowercased()).inserted { hints.append(term) }
+            if hints.count == 100 { break }
+        }
+        return hints
+    }
     /// Normalized spoken form → canonical term.
     private var canonical: [String: String] = [:]
     private enum Gate: Sendable {
@@ -43,36 +54,36 @@ public struct Vocabulary: Sendable {
 
     /// Bundled list plus the user's file.
     public static func load(userFile: URL = userFileURL) -> Vocabulary {
-        var vocabulary = Vocabulary()
-        if let bundled = Bundle.main.url(forResource: "Vocabulary", withExtension: "txt") {
-            vocabulary.add(contentsOf: bundled)
-        }
-        let before = vocabulary.terms.count
-        vocabulary.add(contentsOf: userFile)
-        vocabulary.userTerms = Array(vocabulary.terms[before...])
+        let bundled = Bundle.main.url(forResource: "Vocabulary", withExtension: "txt")
+            ?? Bundle.module.url(forResource: "Vocabulary", withExtension: "txt")
+        let vocabulary = Vocabulary(text: bundled.flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? "",
+                                    userText: (try? String(contentsOf: userFile, encoding: .utf8)) ?? "")
         log.notice("loaded \(vocabulary.terms.count) terms, \(vocabulary.corrections.count) correction rules")
         return vocabulary
     }
 
     public init() {}
 
-    public init(text: String) {
+    public init(text: String, userText: String = "") {
         add(text: text)
+        add(text: userText, isUser: true)
     }
 
-    private mutating func add(contentsOf url: URL) {
-        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return }
-        add(text: text)
-    }
-
-    private mutating func add(text: String) {
+    private mutating func add(text: String, isUser: Bool = false) {
         var seen = Set(terms)
         for rawLine in text.split(whereSeparator: \.isNewline) {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("# Hints:") {
+                let hints = line.dropFirst("# Hints:".count).split(separator: "|").map { $0.trimmingCharacters(in: .whitespaces) }
+                if isUser { userTerms += hints.filter { !$0.isEmpty } }
+                else { preferredHints += hints.filter { !$0.isEmpty } }
+                continue
+            }
             guard !line.isEmpty, !line.hasPrefix("#") else { continue }
             let parts = line.split(separator: "|").map { $0.trimmingCharacters(in: .whitespaces) }
             guard let term = parts.first, !term.isEmpty else { continue }
 
+            if isUser, !userTerms.contains(term) { userTerms.append(term) }
             if seen.insert(term).inserted { terms.append(term) }
             for var mishearing in parts.dropFirst() where !mishearing.isEmpty {
                 let gate: Gate

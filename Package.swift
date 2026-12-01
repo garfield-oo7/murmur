@@ -11,7 +11,7 @@ let package = Package(
     ],
     targets: [
         // Text processing with no app dependencies: vocabulary, spoken paths/commands.
-        .target(name: "MurmurCore"),
+        .target(name: "MurmurCore", resources: [.copy("Resources/Vocabulary.txt")]),
         .executableTarget(
             name: "Murmur",
             dependencies: ["MurmurCore"],

@@ -72,8 +72,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // background and shows progress in the setup window.
             await model.speechModel.refresh()
             if model.speechModel.state == .needsDownload { await model.speechModel.install() }
-            // Compiling the full vocabulary takes a few seconds; dictations before it's
-            // ready use a fresh analyzer with a short list.
+            // Prepare the shared analyzer while fresh sessions can already serve dictations.
             await model.dictation.recognizer.prepare(vocabulary: .load())
         }
         runSelfTestIfRequested()

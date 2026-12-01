@@ -29,30 +29,28 @@ final class PersistentRecognizer {
     private var current: Run?
     private var collector: Task<Void, Never>?
     /// Identifies the vocabulary the current analyzer was compiled with.
-    private var compiledFingerprint: String?
+    private var compiledHints: [String]?
     private static let log = Logger(subsystem: "io.github.garfield-oo7.Murmur", category: "recognizer")
 
     /// Compiles `vocabulary` into a new analyzer unless the current one already has it.
     /// The previous analyzer keeps serving until the new one is ready.
     func prepare(vocabulary: Vocabulary) async {
-        let fingerprint = vocabulary.fingerprint
-        guard fingerprint != compiledFingerprint, state != .compiling else { return }
+        let hints = vocabulary.contextualStrings
+        guard hints != compiledHints, state != .compiling else { return }
         if analyzer == nil { state = .compiling }
 
         let module = TranscriptionEngine.makeModule(.dictation)
-        let analyzer = SpeechAnalyzer(modules: [module], options: TranscriptionEngine.options)
+        let analyzer: SpeechAnalyzer
         let start = ContinuousClock.now
         do {
-            let context = AnalysisContext()
-            context.contextualStrings[.general] = vocabulary.terms
-            try await analyzer.setContext(context)
+            analyzer = try await TranscriptionEngine.makeAnalyzer(for: module, vocabulary: vocabulary)
             try await analyzer.prepareToAnalyze(in: await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module]))
         } catch {
             Self.log.error("compile failed: \(error, privacy: .public)")
             if self.analyzer == nil { state = .failed }
             return
         }
-        Self.log.notice("compiled \(vocabulary.terms.count) terms in \(ms(ContinuousClock.now - start), privacy: .public)")
+        Self.log.notice("compiled \(hints.count) terms in \(ms(ContinuousClock.now - start), privacy: .public)")
 
         // Swap in the new analyzer.
         if let old = self.analyzer {
@@ -60,7 +58,7 @@ final class PersistentRecognizer {
         }
         collector?.cancel()
         self.analyzer = analyzer
-        compiledFingerprint = fingerprint
+        compiledHints = hints
         collector = Task { [weak self] in
             do {
                 for try await segment in TranscriptionEngine.results(of: module) {
@@ -123,7 +121,7 @@ final class PersistentRecognizer {
 
     /// After an error the analyzer may be unusable; compile a fresh one next time.
     func invalidate() {
-        compiledFingerprint = nil
+        compiledHints = nil
         state = analyzer == nil ? .idle : state
     }
 }

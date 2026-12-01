@@ -31,6 +31,22 @@
 # Most used: projects, agents and models
 # ======================================================================
 
+# Recognition hints, ordered by recent jargon, recurring phrases and terms from tuning recordings.
+# These only bias recognition. Personal vocabulary has first priority.
+# Hints: Vox | Vox skill | Vox thread | Manim | Manim skills | OpenCode Go
+# Hints: UniProt | Companies House | Companies House API | git repos | local git repos | use Fable to review
+# Hints: GitHub repo | on GitHub | open a pull request | multiple subagents | Murmur vocabulary file | vocabulary file
+# Hints: EpitopeMiner poster | pstack skill | Linux dev box | OpenCode Go plan | Supabase tables | ElevenLabs voice
+# Hints: Vox explainer | Claude Code advisor | xhigh reasoning | Sol | joker | API
+# Hints: GPT | T3 | Claude | dev box | Opus | subagents
+# Hints: Opus 5.5 | reroll | T3 Code | ElevenLabs | Claude Code | AGENTS.md
+# Hints: pull request | Spare Trousers | Fable | GitHub | Blueprint | 720p
+# Hints: xmult joker | blue seal card | blue seal | fast mode | EpitopeMiner | Bun
+# Hints: LaTeX | own fork | PRs | pstack | UI/UX | npm
+# Hints: Overleaf | AACR | ante | ante 5 | xmult | discard
+# Hints: Murmur application | three PRs | GLM | jokers | HTML page | GLM 5.3
+# Hints: HTML | GPT-6.1 Sol | Gemini
+
 ## Projects
 Murmur
 TouchDeck

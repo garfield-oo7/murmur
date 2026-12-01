@@ -95,6 +95,36 @@ private let vocabulary = Vocabulary(text: """
     }
 }
 
+@Suite struct RecognitionHintTests {
+    @Test func ranksShortUserTermsIncludingBundledDuplicates() {
+        let terms = (1...150).map { "Term\($0)" }.joined(separator: "\n")
+        let vocabulary = Vocabulary(text: terms, userText: "Term150\nPersonal jargon\nA phrase longer than four words")
+        let hints = vocabulary.contextualStrings
+        #expect(hints.count == 100)
+        #expect(Array(hints.prefix(3)) == ["Term150", "Personal jargon", "Term1"])
+        #expect(Set(hints).count == hints.count)
+        #expect(!hints.contains("A phrase longer than four words"))
+        #expect(vocabulary.canonicalize("Use term140.") == "Use Term140.")
+    }
+
+    @Test func recognitionOnlyPhrasesDoNotRewriteProse() {
+        let vocabulary = Vocabulary(text: "# Hints: Project update | some jargon\nOtherTerm", userText: "MyTerm")
+        #expect(vocabulary.contextualStrings == ["MyTerm", "Project update", "some jargon", "OtherTerm"])
+        #expect(vocabulary.canonicalize("We need a project update.") == "We need a project update.")
+    }
+
+    // The live microphone and the file CLI cannot be driven by the core test target.
+    // Enforce the shared analyzer factory at each of those entry points.
+    @Test(arguments: ["Dictation/PersistentRecognizer", "Dictation/DictationSession", "App/CommandLineTool"])
+    func usesSharedAnalyzer(path: String) throws {
+        let root = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../Sources/Murmur")
+        let source = try String(contentsOf: root.appending(path: path + ".swift"), encoding: .utf8)
+        #expect(source.contains("TranscriptionEngine.makeAnalyzer(for: module, vocabulary: vocabulary)"))
+        #expect(!source.contains("SpeechAnalyzer(modules:"))
+        #expect(!source.contains("setContext("))
+    }
+}
+
 @Suite struct DictionaryTests {
     @Test(arguments: ["clots", "murals", "deployed", "running", "compact", "/compact"])
     func knowsInflectedWords(word: String) {

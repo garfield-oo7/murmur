@@ -44,6 +44,16 @@ enum TranscriptionEngine {
     static let options = SpeechAnalyzer.Options(priority: .userInitiated, modelRetention: .processLifetime)
     private static let log = Logger(subsystem: "io.github.garfield-oo7.Murmur", category: "engine")
 
+    static func makeAnalyzer(for module: any SpeechModule, vocabulary: Vocabulary) async throws -> SpeechAnalyzer {
+        let analyzer = SpeechAnalyzer(modules: [module], options: options)
+        if module is DictationTranscriber {
+            let context = AnalysisContext()
+            context.contextualStrings[.general] = vocabulary.contextualStrings
+            try await analyzer.setContext(context)
+        }
+        return analyzer
+    }
+
     /// Reports guesses as you speak (volatile results) as well as settled text. The
     /// guesses cost the speech service about 4% of one core while you talk.
     static func makeModule(_ kind: Kind = .current) -> any SpeechModule {
