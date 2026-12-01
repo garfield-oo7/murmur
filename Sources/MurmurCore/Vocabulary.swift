@@ -20,16 +20,18 @@ public struct Vocabulary: Sendable {
     public var fingerprint: String { "\(terms.count):\(terms.joined(separator: "\n").hashValue)" }
     /// Normalized spoken form → canonical term.
     private var canonical: [String: String] = [:]
-    /// Lowercased mishearing → canonical term, from `Term | mishearing` lines.
-    /// `always` is false for mishearings made only of real English words ("clots on it"),
-    /// which are only fixed in technical sentences.
-    private var corrections: [String: (term: String, always: Bool)] = [:]
-    /// Single-word terms that aren't English words ("Claude", "Docker"): seeing one
-    /// marks a sentence as technical.
+    private enum Gate: Sendable {
+        case always
+        case technical
+        case nearby(Set<String>, orTechnical: Bool)
+    }
+
+    private var corrections: [String: (term: String, gate: Gate)] = [:]
     private var markers: Set<String> = []
+    private var capitalizedMarkers: Set<String> = []
     /// Longest span to try, in tokens (words and the separators between them).
     private var maxTokens = 1
-    /// Multi-word terms ("Claude Opus"), normalized: these make a sentence technical too.
+    /// Multi-word terms ("Claude Opus"), normalized: these also mark nearby words as technical.
     private var phraseMarkers: Set<String> = []
     private var maxPhraseWords = 0
 
@@ -73,15 +75,30 @@ public struct Vocabulary: Sendable {
 
             if seen.insert(term).inserted { terms.append(term) }
             for var mishearing in parts.dropFirst() where !mishearing.isEmpty {
-                var always = mishearing.hasPrefix("!")
-                if always { mishearing.removeFirst() }
-                always = always || !mishearing.split(separator: " ").allSatisfy { Self.isDictionaryWord(String($0)) }
-                corrections[mishearing.lowercased()] = (term, always)
+                let gate: Gate
+                if mishearing.hasPrefix("!") {
+                    mishearing.removeFirst()
+                    gate = .always
+                } else if let bracket = mishearing.range(of: " ["), mishearing.hasSuffix("]") {
+                    let cues = mishearing[bracket.upperBound...].dropLast().lowercased().split(separator: " ")
+                    mishearing = String(mishearing[..<bracket.lowerBound])
+                    let orTechnical = mishearing.hasPrefix("?")
+                    if orTechnical { mishearing.removeFirst() }
+                    gate = .nearby(Set(cues.map(String.init)), orTechnical: orTechnical)
+                } else if mishearing.hasPrefix("?") {
+                    mishearing.removeFirst()
+                    gate = .technical
+                } else {
+                    gate = mishearing.split(separator: " ").allSatisfy { Self.isDictionaryWord(String($0)) }
+                        ? .technical : .always
+                }
+                corrections[mishearing.lowercased()] = (term, gate)
                 maxTokens = max(maxTokens, Self.tokenize(mishearing).count)
             }
             // Canonicalize by spelling only when that can't capitalize ordinary prose:
             // skip single words that are plain English ("Go", "Linear", "Modal").
             if !term.contains(" "), !Self.isDictionaryWord(term) { markers.insert(term) }
+            if term.first?.isUppercase == true { capitalizedMarkers.insert(term) }
             if term.contains(" ") {
                 phraseMarkers.insert(Self.normalize(term))
                 maxPhraseWords = max(maxPhraseWords, term.split(separator: " ").count)
@@ -98,35 +115,86 @@ public struct Vocabulary: Sendable {
 
     /// Formats paths and slash commands, then rewrites recognized phrases to their
     /// vocabulary spelling (longest match wins). Real-word mishearings are applied only
-    /// when the sentence turns out to be technical.
+    /// with a matching local cue unless explicitly unconditional.
     public func canonicalize(_ text: String) -> String {
-        let first = rewrite(SpokenSyntax.apply(text), technical: false)
-        guard isTechnical(first) else { return first }
-        return rewrite(first, technical: true)
+        let first = rewrite(Self.tokenize(SpokenSyntax.apply(text)), markers: nil)
+        let tokens = Self.tokenize(first)
+        return rewrite(tokens, markers: markerIndices(in: tokens))
     }
 
-    /// A path or slash command, a term like "Docker", or a name like "Claude Opus".
-    private func isTechnical(_ text: String) -> Bool {
-        if text.contains("~/") || text.range(of: #"(^|\s)/[a-z]"#, options: .regularExpression) != nil { return true }
-        let words = Self.tokenize(text).filter(\.isWord).map(\.text)
-        if words.contains(where: markers.contains) { return true }
-        guard maxPhraseWords > 1 else { return false }
-        for start in words.indices {
-            var phrase = ""
-            for end in start..<min(words.count, start + maxPhraseWords) {
-                phrase += Self.normalize(words[end])
-                if end > start, phraseMarkers.contains(phrase) { return true }
+    private func markerIndices(in tokens: [Token]) -> Set<Int> {
+        var result: Set<Int> = []
+        var sentenceStart = true
+        for i in tokens.indices {
+            let token = tokens[i]
+            guard token.isWord else {
+                if ".!?".contains(token.text) || token.text.contains(where: \.isNewline) { sentenceStart = true }
+                continue
+            }
+            if markers.contains(token.text) || (!sentenceStart && capitalizedMarkers.contains(token.text))
+                || (i > 0 && tokens[i - 1].text == "/")
+                || (i > 1 && tokens[i - 1].text == "." && tokens[i - 2].text == "/") {
+                result.insert(i)
+            }
+            sentenceStart = false
+            var phrase = Self.normalize(token.text)
+            var end = i
+            for _ in 1..<max(1, maxPhraseWords) {
+                guard end + 2 < tokens.count, tokens[end + 1].text == " ", tokens[end + 2].isWord else { break }
+                end += 2
+                phrase += Self.normalize(tokens[end].text)
+                if phraseMarkers.contains(phrase) { result.formUnion(i...end) }
+            }
+        }
+        return result
+    }
+
+    /// Look up to fourteen words either side. Punctuation ends a clause, except
+    /// separators within a file, command or version number.
+    private func allows(_ gate: Gate, span: Range<Int>, tokens: [Token], markers: Set<Int>?) -> Bool {
+        if case .always = gate { return true }
+        guard let markers else { return false }
+        func isCue(_ i: Int) -> Bool {
+            switch gate {
+            case .always: return true
+            case .technical: return markers.contains(i)
+            case .nearby(let words, let orTechnical):
+                return (orTechnical && markers.contains(i))
+                    || (!span.contains(i) && words.contains(tokens[i].text.lowercased()))
+            }
+        }
+        if span.contains(where: isCue) { return true }
+        for direction in [-1, 1] {
+            var i = direction < 0 ? span.lowerBound - 1 : span.upperBound
+            var words = 0
+            while tokens.indices.contains(i), words < 14 {
+                let token = tokens[i]
+                if token.isWord {
+                    if isCue(i) { return true }
+                    words += 1
+                } else if ",;:!?".contains(token.text) || token.text.contains(where: \.isNewline)
+                    || (token.text == "." && (i + 1 == tokens.count || !tokens[i + 1].isWord)) {
+                    break
+                }
+                i += direction
             }
         }
         return false
     }
 
-    private func rewrite(_ text: String, technical: Bool) -> String {
-        guard !canonical.isEmpty || !corrections.isEmpty else { return text }
-        let tokens = Self.tokenize(text)
+    private func rewrite(_ tokens: [Token], markers: Set<Int>?) -> String {
         var output = ""
         var i = 0
         while i < tokens.count {
+            // SpokenSyntax has already formatted the path. Keep all of its
+            // components literal, including vocabulary words after a hyphen.
+            if tokens[i].text == "/" {
+                repeat {
+                    output += tokens[i].text
+                    i += 1
+                } while i < tokens.count && !tokens[i].text.contains(where: \.isWhitespace)
+                continue
+            }
             var replaced = false
             // A word right after "." or "/" is inside a path or file name ("~/.claude",
             // ".env"): leave it, or ".env" would become "..env".
@@ -134,7 +202,7 @@ public struct Vocabulary: Sendable {
             if tokens[i].isWord, !insidePath {
                 for length in stride(from: min(maxTokens, tokens.count - i), through: 1, by: -1) {
                     let span = tokens[i..<(i + length)]
-                    guard span.last!.isWord, let term = match(span, technical: technical) else { continue }
+                    guard span.last!.isWord, let term = match(span, tokens: tokens, markers: markers) else { continue }
                     output += Self.sentenceCased(term, spoken: tokens[i].text, after: output)
                     i += length
                     replaced = true
@@ -158,14 +226,18 @@ public struct Vocabulary: Sendable {
         return term.prefix(1).uppercased() + term.dropFirst()
     }
 
-    private func match(_ span: ArraySlice<Token>, technical: Bool) -> String? {
+    private func match(_ span: ArraySlice<Token>, tokens: [Token], markers: Set<Int>?) -> String? {
         let phrase = span.map(\.text).joined()
-        if let rule = corrections[phrase.lowercased()], rule.always || technical { return rule.term }
+        if let rule = corrections[phrase.lowercased()] {
+            return allows(rule.gate, span: span.indices, tokens: tokens, markers: markers) ? rule.term : nil
+        }
         // Only spans made of words joined by spaces, hyphens or dots, e.g. "tail scale",
         // "GPT 4o", "Qwen 3 coder". Never across other punctuation.
         guard span.allSatisfy({ $0.isWord || [" ", "-", "."].contains($0.text) }) else { return nil }
         // Already spelled right ("jackdaw-balatro") still counts as a match, so a shorter
         // term inside it ("Balatro") can't respell part of it.
+        // A sentence stop followed by whitespace must never join two words.
+        if phrase.contains(". ") { return nil }
         return canonical[Self.normalize(phrase)]
     }
 

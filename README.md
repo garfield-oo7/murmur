@@ -101,7 +101,7 @@ TouchDeck | touch desk         # a term with mishearings to correct
 Murmur | !mural                # "!" corrects it even in ordinary sentences
 ```
 
-Single English words in the list (like "Linear") never rewrite ordinary speech. Mishearings that are real English ("clots on it") are only fixed in technical sentences.
+Single English words in the list (like "Linear") never rewrite ordinary speech. A real-word alias such as `clots on it` needs a technical marker within 14 words in the same clause. An exact capitalized vocabulary term such as `Fable` counts mid-sentence. Prefix an alias with `?` to require technical context regardless of its spelling. Use a bracketed list such as `11 apps [api voice]` to require a specific nearby word. A `?` plus brackets accepts either type of cue.
 
 ## Development
 

@@ -64,6 +64,12 @@ private let vocabulary = Vocabulary(text: """
         #expect(vocabulary.canonicalize("The clots on it were dark.") == "The clots on it were dark.")
     }
 
+    @Test(arguments: ["Fable", "Opus", "Sol", "Neon", "Astra"])
+    func exactMidSentenceModelNameIsAMarker(model: String) {
+        let rules = Vocabulary(text: model + "\nSol | ?soul")
+        #expect(rules.canonicalize("Compare " + model + " and soul") == "Compare " + model + " and Sol")
+    }
+
     @Test func bangForcesACorrectionEverywhere() {
         #expect(vocabulary.canonicalize("I'm testing mural right now.") == "I'm testing Murmur right now.")
     }
@@ -109,6 +115,17 @@ private let vocabulary = Vocabulary(text: """
         let bundled = Vocabulary(text: try String(contentsOf: url, encoding: .utf8))
         #expect(bundled.terms.count > 100)
         for prose in [
+            "A Linux dev box has eleven labs and a pool request.",
+            "My soul felt better after the walk.",
+            "Run the pool request past the swim team, then open GitHub.",
+            "I spent time in eleven labs, then checked the API.",
+            "She studied in eleven labs.",
+            "X high tide is at noon.",
+            "Keep the box skill exercise in the lesson.",
+            "Open ~/.claude/MixedCase/.env and ~/Library/MyProject/README.md.",
+            "Open ~/MixedCase/Keep-github.txt and ~/Git/my-pstack.py.",
+            "Fable is a story about my soul.",
+            "Open GitHub and ask the other people at the table whether this particular story makes a reader feel the soul within.",
             "We deployed the model to the server, then reviewed the plan with the team.",
             "What I am trying to do is put it in a box, as I said, so let me do it.",
             "I sent it to my mama as a minor favor, a lost cause.",
@@ -123,6 +140,8 @@ private let vocabulary = Vocabulary(text: """
         ] {
             #expect(bundled.canonicalize(prose) == prose)
         }
+        #expect(bundled.canonicalize("Do checks using Fable and soul.") == "Do checks using Fable and Sol.")
+        #expect(bundled.canonicalize("Use Opus and soul in the council.") == "Use Opus and Sol in the council.")
         #expect(bundled.canonicalize("Make soul 6.1 review it.") == "Make Sol 6.1 review it.")
         #expect(bundled.canonicalize("Add it to the touch desk app in T3.") == "Add it to the TouchDeck app in T3.")
         #expect(bundled.canonicalize("Run the quiz on the staff box over Tailscale.") == "Run the quiz on the dev box over Tailscale.")

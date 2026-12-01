@@ -19,6 +19,9 @@
 #                             prefix one with ! to fix it everywhere ("Murmur | !mural").
 #                             A mishearing with any non-dictionary word ("soul 6.1",
 #                             "Quinn models") is always fixed, ! or not.
+#   ?alias forces a nearby technical marker even for a non-dictionary alias.
+#   alias [cue1 cue2] requires one of those words in the same clause within fourteen words.
+#   ?alias [cue1 cue2] also accepts a nearby technical marker.
 #   # comment
 #
 # Your own additions go in ~/Library/Application Support/Murmur/Vocabulary.txt
@@ -316,7 +319,7 @@ Claude Opus | cloud opus | clot opus
 Claude Code | clot code | cloud code | clawed code | !plot code | !cloth code | !clot code
 Claude | clawed | clod
 Sol 6.1 | soul 6.1
-Sol | soul | Saul
+Sol | ?soul [opus council review] | Saul
 Sol and Opus | !soul and opus
 GPT-6.1 Sol | get-6.1 sol | get 6.1 sol | GPT 6.1 soul | GPT 6.1 sold | GPT 6.1 Saul | GPT 611 soul | GB 6.1 soul | GB 6.1 sold
 GPT-6.1 Sol | GPT 6.1 so | SGPT 6.1 sold
@@ -327,15 +330,15 @@ GLM | JLM | GRM
 GLM 5.3 | GLM 553 | GLM fiber three
 Opus 5.5 | Op. 5.5 | office 5.5
 Fable 5.1 | favor 5.1
-xhigh | !X high | !ex high
-ElevenLabs | 11 labs | 11 laps | 11 lab | 11 lap
+xhigh | ?X high [agent reasoning opus high model max run] | ?ex high [agent reasoning opus high model max run]
+ElevenLabs | eleven labs [api voice credits key] | 11 labs | 11 laps | 11 lab | 11 lap
 UI/UX | URUX | UYUX
 API | EPI
 LaTeX | latex
 Overleaf | !overleaf
 Bun | bun
 three PRs | 3P hours
-own fork | own folk
+own fork | ?own folk [repository repo branch]
 PRs | PRS
 poteto mode | !potato mode
 T3 Code | D3 code | P3 code | G3 code
@@ -365,14 +368,14 @@ dev box | !staff box | !stamp box | !step box | !deaf box | !death box | !Dave b
 Linux dev box | !limits deaf box | !next staff box | !next dev box | !next text dev box | lyrics box | Lennox death box
 Linux | Lennox
 waveform | !wave perform
-pull request | !board request | !pole request | !pool request
-pull requests | !board requests | !pole requests | !pool requests
+pull request | !board request | !pole request | pool request [github repo merge branch pr number built]
+pull requests | !board requests | !pole requests | pool requests [github repo merge branch pr number built]
 720p | !720 P
 1080p | !1080 P
 360p | !360 P | !360 B
 mind maps | !mine maps
 ante 1 | anti-one | anti one | anti-1 | anti 1
-ante 2 | anti-two | anti two | anti-2 | anti 2 | anti-to | anti to
+ante 2 | anti-two | anti two | anti-2 | anti 2 | anti-to | ?anti to [joker blind]
 ante 3 | anti-three | anti three | anti-3 | anti 3
 ante 4 | anti-four | anti four | anti-4 | anti 4
 ante 5 | anti-five | anti five | anti-5 | anti 5
@@ -382,14 +385,14 @@ ante 5 | NT5
 mult joker | mud joker | malt joker | multiply joker
 flat mult | flat mud | !flat malt | flat mall
 flat mult joker | !flat mud joker | !flat multiply joker
-Hanging Chad | hanging chair | !hanging chat | !handing chat
+Hanging Chad | ?hanging chair [card deck joker] | !hanging chat | !handing chat
 Cavendish | !cabin dish | Camish
 Mail-In Rebate | !male rebate | !mail and rebate | !million rebate | !mail rebate
 Spare Trousers | !spare roses
 blue seal card | !blue scene card | !blue ski card | !blue sealed card
-Buffoon Pack | !buff pack | buffoon back
+Buffoon Pack | !buff pack | ?buffoon back [jokers joker pack]
 Steel Joker | !steel guard joker | !Steve Jacob | steel guard
-spectral pack | !spec pack | spec back
+spectral pack | !spec pack | ?spec back [joker deck money]
 spectral packs | !spec backs | !spectrum packs
 planet cards | !plant cards | !planted cards
 GPU server | GPS server
