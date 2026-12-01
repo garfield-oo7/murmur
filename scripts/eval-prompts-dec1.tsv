@@ -1,0 +1,27 @@
+# id<TAB>set<TAB>text. The recorder saves the text as its scoring reference.
+# Say the line as written in the comment when a name, command or path has a spoken form.
+# R01 aloud: Use GPT six point two Sol at high reasoning and Fable five point two for review.
+R01	tune	Use GPT-6.2 Sol at high reasoning and Fable 5.2 for review.
+R02	heldout	Sol and Opus should each audit the repo before the council starts.
+# R03 aloud: Have Claude Opus five point five review the change, then send it to Gemini four Neon.
+R03	tune	Have Claude Opus 5.5 review the change, then send it to Gemini 4 Neon.
+# R04 aloud: OpenCode Go is the provider. Run G L M five point three Flash there.
+R04	heldout	OpenCode Go is the provider. Run GLM 5.3 Flash there.
+R05	tune	Use the Go plan through OpenCode.
+# R06 aloud: In T three Code, open another thread and have pstack use the poteto skill.
+R06	tune	In T3 Code, open another thread and have pstack use the poteto skill.
+R07	tune	Start the Vox thread and organize the first scene with the Vox skill.
+R08	heldout	The Manim skills make the chart move. Finish the draft with the Vox skill.
+R09	tune	Check GitHub, then pull the upstream repo and look at the local git repos.
+R10	tune	Use the ElevenLabs API for the Hinglish voice.
+# R11 aloud: Open tilde slash dot Claude slash settings dot JSON, then run slash advisor.
+R11	tune	Open ~/.claude/settings.json, then run /advisor.
+# R12 aloud: Save that as blind underscore start dot C S V dot G Z.
+R12	tune	Save that as blind_start.csv.gz.
+# R13 aloud: Make the Merlion and Boat Quay match the map, then check the Jubilee Bridge and Pinnacle at Duxton.
+R13	tune	Make the Merlion and Boat Quay match the map, then check the Jubilee Bridge and Pinnacle@Duxton.
+R14	heldout	Keep exactly one row for each club. Its rule can have more than one condition.
+R15	tune	Test the connections in Firefox, then clear the cache.
+R16	tune	I need a favor before we get up. The rapper is waiting at the airport.
+R17	tune	Open GitHub after you get home. The swim team sent a pool request.
+R18	tune	There were eleven labs in the building. The wizard Merlin read a book about my past skills.
