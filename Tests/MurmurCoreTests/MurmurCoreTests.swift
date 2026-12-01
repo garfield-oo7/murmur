@@ -121,6 +121,8 @@ private let vocabulary = Vocabulary(text: """
             "I spent time in eleven labs, then checked the API.",
             "She studied in eleven labs.",
             "X high tide is at noon.",
+            "The super bass sounded great and the super base held.",
+            "Install 11 apps and go home.",
             "Keep the box skill exercise in the lesson.",
             "Open ~/.claude/MixedCase/.env and ~/Library/MyProject/README.md.",
             "Open ~/MixedCase/Keep-github.txt and ~/Git/my-pstack.py.",
@@ -139,6 +141,20 @@ private let vocabulary = Vocabulary(text: """
             "Put it in the .env file and open ~/.claude settings.",
         ] {
             #expect(bundled.canonicalize(prose) == prose)
+        }
+        for (heard, expected) in [
+            ("Use the box skill for this video.", "Use the Vox skill for this video."),
+            ("Start the walk thread and try the man skills.", "Start the Vox thread and try the Manim skills."),
+            ("Fetch the Geetha Reppo and local gate repos.", "Fetch the git repos and local git repos."),
+            ("Please use favor to review that.", "Please use Fable to review that."),
+            ("Check the clubhouse EPI filings.", "Check the Companies House API filings."),
+            ("Check the clubhouse API.", "Check the Companies House API."),
+            ("Check the company house API.", "Check the Companies House API."),
+            ("Read the super base tables with the super Bass key.", "Read the Supabase tables with the Supabase key."),
+            ("Use the 11 apps voice API.", "Use the ElevenLabs voice API."),
+            ("Open Esta MD.", "Open AGENTS.md."),
+        ] {
+            #expect(bundled.canonicalize(heard) == expected)
         }
         #expect(bundled.canonicalize("Do checks using Fable and soul.") == "Do checks using Fable and Sol.")
         #expect(bundled.canonicalize("Use Opus and soul in the council.") == "Use Opus and Sol in the council.")

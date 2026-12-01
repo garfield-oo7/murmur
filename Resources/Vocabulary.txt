@@ -42,6 +42,20 @@ Balatro
 jackdaw-balatro
 Vocabulary.txt
 
+## Recent dictation terms
+Vox
+Vox skill | box skill [video animation animations explainer scene]
+Vox thread | !walk thread
+Manim
+Manim skills | !man skills
+OpenCode Go
+UniProt
+Companies House
+Companies House API | ?clubhouse API | ?clubhouse EPI [filing filings shareholders clubs] | ?company house API
+git repos | !Geetha Reppo
+local git repos | !local gate repos
+use Fable to review | !use favor to review
+
 ## Agents and harnesses
 T3
 T3 Code
@@ -331,7 +345,7 @@ GLM 5.3 | GLM 553 | GLM fiber three
 Opus 5.5 | Op. 5.5 | office 5.5
 Fable 5.1 | favor 5.1
 xhigh | ?X high [agent reasoning opus high model max run] | ?ex high [agent reasoning opus high model max run]
-ElevenLabs | eleven labs [api voice credits key] | 11 labs | 11 laps | 11 lab | 11 lap
+ElevenLabs | 11 apps [api voice] | eleven labs [api voice credits key] | 11 labs | 11 laps | 11 lab | 11 lap
 UI/UX | URUX | UYUX
 API | EPI
 LaTeX | latex
@@ -347,7 +361,7 @@ pstack | !peace tax
 poteto skill | !potato skill | !potato scale
 poteto skills | !potato skills
 HTML page | !HDMI page | !HDM page | !CML page
-Supabase | !Superbase
+Supabase | !Superbase | ?super base [tables records database key] | ?super Bass [tables records database key]
 sudo password | !pseudo password | !solar password
 IAM user | !IM user
 Jupyter notebooks | !Jupiter notebooks
@@ -362,7 +376,7 @@ HEVC | HEV
 Hinglish
 Qwen models | Quinn models
 DeepSeek-V4 | deep sea 4
-AGENTS.md | agents.d | agent start MD | agents MD | agent.MB | agent.MD | agent to M5 | agent for MB
+AGENTS.md | Esta MD | agents.d | agent start MD | agents MD | agent.MB | agent.MD | agent to M5 | agent for MB
 CLAUDE.md | claw.md | clawed.md | cloud.md
 dev box | !staff box | !stamp box | !step box | !deaf box | !death box | !Dave box | !stand box | deadbox
 Linux dev box | !limits deaf box | !next staff box | !next dev box | !next text dev box | lyrics box | Lennox death box
