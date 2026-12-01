@@ -54,14 +54,18 @@ It quits Murmur, removes the login item, the app, its settings, your vocabulary 
 
 ## Weekly tune
 
-`scripts/tune.py` keeps the vocabulary accurate without you. Once a week it reads the week's dictations from your history, matches them to the messages you actually sent in T3 Code, and asks Claude (`claude -p`, Opus) to flag what Murmur misheard and to propose vocabulary rules. **This sends that week's dictation text to Claude.** Code then checks every proposed rule: it may only change words that you corrected by hand or that were flagged, must leave the sentences in `guard.txt` untouched, and must not lower the score of your eval recordings. Rules that pass are added to your vocabulary file under `## Weekly tune <date>`, after a backup, and a report is written.
+`scripts/tune.py` keeps the vocabulary accurate without you. Once a week it reads the week's dictations from your history, matches them to the messages you actually sent in T3 Code, and asks Claude (`claude -p`, Opus) to flag what Murmur misheard and to propose vocabulary rules. **This sends that week's dictation text to Claude.** Code then checks every proposed rule: it may only change words that you corrected by hand or that were flagged, must produce the expected outputs for `guard.txt`, and must not lower the score of your eval recordings. Rules that pass are added to your vocabulary file under `## Weekly tune <date>`, after a backup, and a report is written.
 
 ```sh
 /usr/bin/python3 -I scripts/tune.py schedule      # every Sunday at 10:00 (--remove to stop)
 /usr/bin/python3 -I scripts/tune.py undo          # put back the vocabulary from before the last run
-/usr/bin/python3 -I scripts/tune.py run --dry-run # label and check, but change no vocabulary
+/usr/bin/python3 -I scripts/tune.py run --dry-run # preview labels and rules in stdout without saving changes
 /usr/bin/python3 -I scripts/tune.py eval          # score the eval recordings with the current vocabulary
 ```
+
+The LaunchAgent checks at login and daily at 10 a.m. If the Mac slept through that time, launchd delivers the missed calendar event on wake. A successful weekly run covers its Sunday slot. The next scheduled run must also be at least six days later. Manual runs bypass that check.
+
+Each line of `guard.txt` is either text to preserve or spoken input followed by a tab and the expected output. The report lists existing guard failures and prompt IDs without a WAV.
 
 Its private folder is `~/Library/Application Support/Murmur/Tuning/`: `config.json` (where `claude`, Murmur and the T3 databases are), `about-me.md` (who you are, for Claude), `guard.txt`, the recordings in `eval/`, every dictation and label so far, the proposals with their status, `backups/`, `reports/<date>.md` and `accuracy.csv`. The log is `~/Library/Logs/Murmur/tune.log`. Set `MURMUR_TUNING_DIR` to run it against a copy; the vocabulary and history are then read from that folder's parent. Tests: `/usr/bin/python3 -I scripts/tune_test.py`.
 

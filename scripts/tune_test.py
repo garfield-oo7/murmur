@@ -11,6 +11,8 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -233,6 +235,13 @@ class SafeLineTests(unittest.TestCase):
 
 
 class ScoreTests(unittest.TestCase):
+    def test_cache_and_audio_gate_follow_the_ranked_hint_list(self):
+        bundle = "# Hints: on GitHub | Build plan\n" + "\n".join(f"Term{i}" for i in range(150))
+        hints = tune.recognition_hints(bundle, "Term149 | alias\nPersonalTerm")
+        self.assertEqual(hints[:5], ["Term149", "PersonalTerm", "on GitHub", "Build plan", "Term0"])
+        self.assertEqual(len(hints), 100)
+        self.assertNotEqual(hints, tune.recognition_hints(bundle, "PersonalTerm"))
+
     def test_counts_word_errors_against_the_reference(self):
         self.assertEqual(tune.word_errors("Open a pull request on GitHub.", "Open a pull request on GitHub."), (0, 6))
         self.assertEqual(tune.word_errors("Open a full request on github", "Open a pull request on GitHub."), (2, 6))
@@ -259,23 +268,24 @@ class StoreTests(Folder):
 
 
 class RunTests(Folder):
-    def test_dry_run_never_writes_the_vocabulary_file(self):
-        before = self.read(self.vocabulary)
-        self.assertEqual(self.run_tune(dry_run=True), 0)
-        self.assertEqual(self.read(self.vocabulary), before)
-        self.assertFalse(os.path.exists(os.path.join(self.tuning, "backups")))
-        self.assertEqual({p["status"] for p in self.jsonl("proposals.jsonl")}, {"pending"})
-        self.assertEqual([p["line"] for p in self.jsonl("proposals.jsonl")],
-                         ["BluWidget | bloo widjet", "Zed | blue", "Fawx | fox"])
-        report = self.read(os.path.join(self.tuning, "reports", os.listdir(os.path.join(self.tuning, "reports"))[0]))
+    def test_dry_run_writes_no_state_and_prints_its_preview(self):
+        root = Path(self.vocabulary).parent
+        def snapshot():
+            return {p.relative_to(root): (p.read_bytes(), p.stat().st_mtime_ns)
+                    for p in root.rglob("*") if p.is_file()}
+        before = snapshot()
+        messages = []
+        with mock.patch.object(tune, "write_atomic", side_effect=AssertionError("dry run wrote to disk")):
+            self.assertEqual(tune.run(True, log=messages.append), 0)
+        self.assertEqual(snapshot(), before)
+        report = messages[-1]
         self.assertIn("dry run", report)
         self.assertIn("BluWidget | bloo widjet", report.split("## Would apply")[1].split("##")[0])
-        self.assertEqual(json.loads(self.read(os.path.join(self.tuning, "state.json")))["labelled_through"], D3)
 
-    def test_a_real_run_after_a_dry_run_reuses_the_labels_and_applies_only_safe_rules(self):
+    def test_a_real_run_after_a_dry_run_labels_and_applies_only_safe_rules(self):
         self.run_tune(dry_run=True)
         self.assertEqual(self.run_tune(dry_run=False), 0)
-        self.assertEqual(self.read(os.path.join(self.root, "bin", "calls.log")).count("call"), 1)
+        self.assertEqual(self.read(os.path.join(self.root, "bin", "calls.log")).count("call"), 2)
         vocabulary = self.read(self.vocabulary)
         self.assertIn("BluWidget | bloo widjet\n", vocabulary)
         self.assertNotIn("Zed", vocabulary)
@@ -290,6 +300,71 @@ class RunTests(Folder):
                          "2026-01-01T00:00:00Z")
         report = os.listdir(os.path.join(self.tuning, "reports"))
         self.assertIn("Labelling stopped", self.read(os.path.join(self.tuning, "reports", report[0])))
+
+    def test_transient_label_error_recovers_without_losing_the_chunk(self):
+        success = (CLAUDE_RESULT["structured_output"], 0)
+        with mock.patch.object(tune, "call_claude", side_effect=[RuntimeError("DNS ENOTFOUND"), success]) as call, \
+                mock.patch.object(tune.time, "sleep") as sleep:
+            self.assertEqual(self.run_tune(False), 0)
+            self.assertEqual(call.call_count, 2)
+            self.assertEqual(call.call_args_list[0], call.call_args_list[1])
+            sleep.assert_called_once_with(1)
+        self.assertEqual(tune.read_json(tune.tuning_paths().state, {})["labelled_through"], D3)
+
+    def test_ssh_backoff_is_bounded_and_reports_an_unreachable_host(self):
+        cfg = {"ssh_hosts": ["offline"], "t3_databases": []}
+        with mock.patch.object(tune.subprocess, "run", return_value=mock.Mock(
+                returncode=255, stderr="connection timed out")) as ssh, mock.patch.object(tune.time, "sleep") as sleep:
+            messages, unreachable = tune.load_messages(cfg, tune.parse_time(D1))
+        self.assertEqual(messages, [])
+        self.assertIn("offline", unreachable[0])
+        self.assertEqual(ssh.call_count, 3)
+        self.assertEqual(sleep.call_args_list, [mock.call(1), mock.call(2)])
+
+    def test_infrastructure_failure_preserves_proposal_budget_and_success_time(self):
+        with mock.patch.object(tune.Eval, "score", side_effect=RuntimeError("speech service unavailable")):
+            self.assertEqual(self.run_tune(False), 0)
+        self.assertEqual({p["tries"] for p in self.jsonl("proposals.jsonl")}, {0})
+        self.assertNotIn("last_success", tune.read_json(tune.tuning_paths().state, {}))
+
+    def test_unmatched_rows_can_be_matched_after_the_label_watermark(self):
+        with mock.patch.object(tune, "load_messages", return_value=([], ["devbox"])), \
+                mock.patch.object(tune, "now_iso", return_value=D3):
+            self.run_tune(False)
+        rows = self.jsonl("dictations.jsonl")
+        self.assertEqual(tune.parse_time(rows[0]["match_retry_until"]) - tune.parse_time(D3), tune.dt.timedelta(days=14))
+        self.assertNotIn("last_success", tune.read_json(tune.tuning_paths().state, {}))
+        remote = tune.message(D1, HISTORY[0]["text"], "devbox")
+        with mock.patch.object(tune, "load_messages", return_value=([remote], [])), \
+                mock.patch.object(tune, "now_iso", return_value="2026-01-19T09:00:00Z"):
+            self.run_tune(False)
+        rows = self.jsonl("dictations.jsonl")
+        self.assertEqual(rows[0]["sent_env"], "devbox")
+        self.assertNotIn("match_retry_until", rows[0])
+        self.assertNotIn("needs_relabel", rows[0])
+        self.assertEqual(tune.read_json(tune.tuning_paths().state, {})["labelled_through"], D3)
+        self.assertEqual(self.read(os.path.join(self.root, "bin", "calls.log")).count("call"), 2)
+        with mock.patch.object(tune, "load_messages", side_effect=AssertionError("expired retry")), \
+                mock.patch.object(tune, "now_iso", return_value="2026-01-21T09:00:00Z"):
+            self.run_tune(False)
+        self.assertFalse(any("match_retry_until" in d for d in self.jsonl("dictations.jsonl")))
+
+    def test_guard_expected_output_and_missing_prompt_are_reported(self):
+        paths = tune.tuning_paths()
+        self.write(paths.guard, "bloo widjet\tBluWidget\nThe quick fox naps.\n")
+        self.write(paths.prompts, self.read(paths.prompts) + "R01\ttune\tNo audio yet.\n")
+        messages = []
+        self.assertEqual(tune.run(True, log=messages.append), 0)
+        report = messages[-1]
+        self.assertIn("Baseline guard failures", report)
+        self.assertIn("expected 'BluWidget', got 'bloo widjet'", report)
+        self.assertIn("Prompt IDs without a recording: R01", report)
+        self.assertIn("BluWidget | bloo widjet", report.split("## Would apply")[1].split("##")[0])
+
+    def test_successful_run_skips_a_scheduled_duplicate(self):
+        self.run_tune(False)
+        with mock.patch.object(tune, "run_locked", side_effect=AssertionError("ran twice")):
+            self.assertEqual(tune.run(False, scheduled=True, log=lambda *a: None), 0)
 
     def test_an_edit_made_during_the_run_is_never_overwritten(self):
         self.write(self.claude, STUB + 'echo "MyEdit" >> "%s"\n' % self.vocabulary)
@@ -310,10 +385,17 @@ class RunTests(Folder):
 
 
 class ScheduleTests(unittest.TestCase):
+    def test_daily_trigger_recovers_a_missed_sunday(self):
+        last = "2026-11-22T10:00:00Z"
+        self.assertFalse(tune.schedule_due(last, tune.parse_time("2026-11-28T12:00:00Z")))
+        self.assertTrue(tune.schedule_due(last, tune.parse_time("2026-11-30T12:00:00Z")))
+        self.assertFalse(tune.schedule_due("2026-11-26T12:00:00Z", tune.parse_time("2026-11-30T12:00:00Z")))
+
     def test_launch_agent_runs_weekly_with_claude_on_the_path(self):
         agent = tune.launch_agent("/opt/murmur/scripts/tune.py", "/opt/tools/bin/claude")
-        self.assertEqual(agent["ProgramArguments"], ["/usr/bin/python3", "-I", "/opt/murmur/scripts/tune.py", "run"])
-        self.assertEqual(agent["StartCalendarInterval"], {"Weekday": 0, "Hour": 10, "Minute": 0})
+        self.assertEqual(agent["ProgramArguments"], ["/usr/bin/python3", "-I", "/opt/murmur/scripts/tune.py", "run", "--scheduled"])
+        self.assertEqual(agent["StartCalendarInterval"], {"Hour": 10, "Minute": 0})
+        self.assertTrue(agent["RunAtLoad"])
         self.assertIn("/opt/tools/bin", agent["EnvironmentVariables"]["PATH"].split(":"))
 
 

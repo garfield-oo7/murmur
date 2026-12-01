@@ -12,8 +12,10 @@ folder holds the user's Vocabulary.txt and Murmur's History.jsonl. Python 3.9, s
 """
 import argparse
 import collections
+from contextlib import contextmanager
 import datetime as dt
 import difflib
+import fcntl
 import hashlib
 import json
 import os
@@ -23,6 +25,8 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
+import time
 
 DEFAULT_TUNING = os.path.expanduser("~/Library/Application Support/Murmur/Tuning")
 LABEL = "io.github.garfield-oo7.Murmur.tune"
@@ -189,13 +193,13 @@ def safe_line(line, vocabulary_text):
     known = set()
     for existing in vocabulary_lines(vocabulary_text):
         for m in existing.split("|")[1:]:
-            known.add(m.strip().lstrip("!").strip().lower())
+            known.add(m.strip().lstrip("!?").split(" [", 1)[0].strip().lower())
     term, *mishearings = [x.strip() for x in line.split("|")]
     versions = {w for w in term.split() if re.fullmatch(r"\d+(\.\d+)+", w)}
     keep = []
     for m in mishearings:
         bare = m.lstrip("!").strip()
-        if bare.lower() in known:
+        if bare.lstrip("?").split(" [", 1)[0].lower() in known:
             continue
         english = [is_dictionary_word(w) for w in bare.split()]
         if all(english):
@@ -252,6 +256,24 @@ def transcribe(cfg, wavs, user_file):
     return heard, (rows[0]["engine"] if rows else "")
 
 
+TRANSIENT = re.compile(
+    r"ENOTFOUND|EAI_AGAIN|ECONN(?:RESET|REFUSED)|ETIMEDOUT|timed? out|temporary failure|"
+    r"could not resolve|name or service not known|nodename nor servname|network is unreachable|"
+    r"connection (?:reset|refused|closed)|no route to host|network error|service unavailable",
+    re.I)
+
+
+def retry_network(operation):
+    for attempt in range(3):
+        try:
+            return operation()
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
+            transient = isinstance(exc, (ConnectionError, TimeoutError, subprocess.TimeoutExpired)) or TRANSIENT.search(str(exc))
+            if not transient or attempt == 2:
+                raise
+            time.sleep(2 ** attempt)
+
+
 def call_claude(cfg, cwd, prompt, system, schema, data):
     """One labelling call. Returns (structured_output, cost in USD)."""
     args = [cfg["claude"], "-p", prompt, "--model", "opus", "--effort", "high", "--tools", "",
@@ -273,7 +295,7 @@ def call_claude(cfg, cwd, prompt, system, schema, data):
 
 # ---------------------------------------------------------------- sync and match
 
-def sync(paths, cfg):
+def sync(paths, cfg, persist=True):
     """Adds History.jsonl rows that aren't stored yet. Returns the store, oldest first."""
     store = read_jsonl(paths.dictations)
     seen = {d["date"] for d in store}
@@ -282,7 +304,8 @@ def sync(paths, cfg):
     unique = {h["date"]: h for h in added}
     if unique:
         store = sorted(store + list(unique.values()), key=lambda d: d["date"])
-        write_jsonl(paths.dictations, store)
+        if persist:
+            write_jsonl(paths.dictations, store)
     return store
 
 
@@ -332,15 +355,17 @@ def load_messages(cfg, since):
             con.close()
     script = REMOTE.format(paths=cfg["t3_databases"], query=QUERY, since=bound)
     for host in cfg["ssh_hosts"]:
-        try:
+        def fetch():
             proc = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, "python3", "-"],
                                   input=script, capture_output=True, text=True, timeout=300)
-        except (OSError, subprocess.TimeoutExpired) as e:
+            if proc.returncode:
+                raise RuntimeError(proc.stderr.strip() or f"exit {proc.returncode}")
+            return proc
+
+        try:
+            proc = retry_network(fetch)
+        except (OSError, RuntimeError, subprocess.TimeoutExpired) as e:
             unreachable.append(f"{host} ({e})")
-            continue
-        if proc.returncode != 0:
-            last = (proc.stderr.strip().splitlines() or [f"exit {proc.returncode}"])[-1]
-            unreachable.append(f"{host} ({last})")
             continue
         for line in proc.stdout.splitlines():
             if line.startswith("{"):
@@ -510,7 +535,7 @@ def changed_spans(before, after):
             yield " ".join(a[a0:a1]), " ".join(b[b0:b1])
 
 
-def text_gate(dictations, baseline, candidate, labels_by_date, guard, guard_before, guard_after,
+def text_gate(dictations, baseline, candidate, labels_by_date, guard, expected, guard_after,
               eval_before, eval_after):
     """Judges one proposal from the typed text it would change. `baseline`/`candidate` hold what Murmur
     types for each dictation without and with it, guard_* the same for the guard sentences, and eval_* the
@@ -523,7 +548,7 @@ def text_gate(dictations, baseline, candidate, labels_by_date, guard, guard_befo
             kind = classify(old, new, d.get("sent"), labels_by_date.get(d["date"], []))
             (unverified if kind == "unverified" else fixes).append(
                 {"date": d["date"], "old": old, "new": new, "kind": kind})
-    broken = [g for g, before, after in zip(guard, guard_before, guard_after) if before != after]
+    broken = [g for g, want, after in zip(guard, expected, guard_after) if want != after]
     why = None
     if broken:
         why = f"changes a guard sentence: {broken[0]!r}"
@@ -572,17 +597,40 @@ def word_errors(hyp, ref):
     return prev[len(h)], len(r)
 
 
+def prompts(paths):
+    for line in read_text(paths.prompts).splitlines():
+        if line.strip() and not line.startswith("#"):
+            yield line.split("\t")[:2]
+
+
 def recordings(paths):
     """[(id, set, wav, reference text)] for every recording that has both files."""
     out = []
-    for line in read_text(paths.prompts).splitlines():
-        if not line.strip() or line.startswith("#"):
-            continue
-        rid, part = line.split("\t")[:2]
+    for rid, part in prompts(paths):
         wav, txt = os.path.join(paths.recordings, rid + ".wav"), os.path.join(paths.recordings, rid + ".txt")
         if os.path.exists(wav) and os.path.exists(txt):
             out.append((rid, part, wav, read_text(txt).strip()))
     return out
+
+
+def recognition_hints(bundled_text, user_text):
+    """The ranked strings Vocabulary passes to DictationTranscriber."""
+    priority, preferred = [], []
+    for text, user in ((user_text, True), (bundled_text, False)):
+        for raw in text.splitlines():
+            line = raw.strip()
+            if line.startswith("# Hints:"):
+                (priority if user else preferred).extend(s.strip() for s in line[8:].split("|"))
+            elif user and line and not line.startswith("#"):
+                priority.append(rule_term(line))
+    result, seen = [], set()
+    for term in priority + preferred + vocabulary_terms(bundled_text):
+        if term and len(term) <= 64 and len(term.split()) <= 4 and term.lower() not in seen:
+            result.append(term)
+            seen.add(term.lower())
+            if len(result) == 100:
+                break
+    return result
 
 
 def fingerprint(cfg, recs, user_text, bundled_text):
@@ -593,7 +641,7 @@ def fingerprint(cfg, recs, user_text, bundled_text):
             engine = plistlib.load(f).get("recognitionEngine", engine)
     except (OSError, plistlib.InvalidFileException):
         pass
-    terms = vocabulary_terms(bundled_text + "\n" + user_text)
+    terms = recognition_hints(bundled_text, user_text)
     st = os.stat(cfg["murmur"])
     parts = [cfg["murmur"], str(st.st_size), str(int(st.st_mtime)), engine, "\n".join(terms)]
     parts += [f"{rid}:{os.path.getsize(wav)}:{int(os.path.getmtime(wav))}" for rid, _, wav, _ in recs]
@@ -603,7 +651,8 @@ def fingerprint(cfg, recs, user_text, bundled_text):
 class Eval:
     """Scores the recordings with a vocabulary file. Raw recognition is cached per fingerprint."""
 
-    def __init__(self, paths, cfg, bundled_text):
+    def __init__(self, paths, cfg, bundled_text, persist=True):
+        self.persist = persist
         self.paths, self.cfg, self.bundled = paths, cfg, bundled_text
         self.recs = recordings(paths)
         self.cache = read_json(paths.cache, {})
@@ -616,7 +665,8 @@ class Eval:
                                "heard": {rid: heard[w] for rid, _, w, _ in self.recs}}
             keep = sorted(self.cache.items(), key=lambda kv: kv[1]["at"])[-12:]
             self.cache = dict(keep)
-            write_json(self.paths.cache, self.cache)
+            if self.persist:
+                write_json(self.paths.cache, self.cache)
         return self.cache[key]["heard"]
 
     def score(self, user_file, heard_file=None):
@@ -657,20 +707,16 @@ def now_iso():
     return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-class TempVocabulary:
-    """A vocabulary file next to the backups, for trying candidate rules. Never the user's file."""
-
-    def __init__(self, paths, text, name):
-        self.path = os.path.join(paths.tuning, f".candidate-{name}-{os.getpid()}.txt")
-        self.text = text
-
-    def __enter__(self):
-        write_atomic(self.path, self.text)
-        return self.path
-
-    def __exit__(self, *exc):
-        if os.path.exists(self.path):
-            os.remove(self.path)
+@contextmanager
+def temp_vocabulary(text):
+    """The CLI needs a filename. This private scratch file is removed on context exit."""
+    file = tempfile.NamedTemporaryFile(mode="w+", encoding="utf-8")
+    try:
+        file.write(text)
+        file.flush()
+        yield file.name
+    finally:
+        file.close()
 
 
 def with_lines(text, lines, heading=None):
@@ -680,7 +726,7 @@ def with_lines(text, lines, heading=None):
     return text.rstrip("\n") + ("\n" if text.strip() else "") + head + "".join(l + "\n" for l in lines)
 
 
-def label(paths, cfg, pending, typed_by_date, labels, proposals, user_text, bundled_text, run_date, log):
+def label(paths, cfg, pending, typed_by_date, labels, proposals, user_text, bundled_text, run_date, log, persist=True):
     """Labels pending dictations in chunks, storing results and advancing labelled_through after each.
     Returns (labelled dictations, flags, cost, error)."""
     existing = set(vocabulary_lines(user_text)) | set(vocabulary_lines(bundled_text))
@@ -700,12 +746,15 @@ def label(paths, cfg, pending, typed_by_date, labels, proposals, user_text, bund
         }
         log(f"labelling {len(chunk)} dictations")
         try:
-            output, c = call_claude(cfg, paths.tuning, PROMPT, SYSTEM, SCHEMA, json.dumps(data, ensure_ascii=False))
+            output, c = retry_network(lambda: call_claude(cfg, paths.tuning, PROMPT, SYSTEM, SCHEMA,
+                                                          json.dumps(data, ensure_ascii=False)))
         except RuntimeError as e:
             return labelled, flags, cost, str(e)
         cost += c
         new_flags = checked_flags(output.get("flags"), chunk_typed)
         source = f"weekly-{run_date}"
+        relabelled = {d["date"] for d in chunk if d.get("needs_relabel")}
+        labels[:] = [l for l in labels if l["date"] not in relabelled or not l.get("source", "").startswith("weekly-")]
         have = {json.dumps(l, sort_keys=True) for l in labels}
         for f in new_flags:
             row = dict(f, against=chunk_typed[f["date"]], source=source)
@@ -714,26 +763,38 @@ def label(paths, cfg, pending, typed_by_date, labels, proposals, user_text, bund
         for p in checked_proposals(output.get("proposals"), existing, known, set(chunk_typed),
                                    bundled_text + "\n" + user_text):
             proposals.append(dict(p, proposed_at=run_date, status="pending", why="", tries=0))
-        write_jsonl(paths.labels, labels)
-        write_jsonl(paths.proposals, proposals)
-        write_json(paths.state, {"labelled_through": chunk[-1]["date"]})
+        if persist:
+            write_jsonl(paths.labels, labels)
+            write_jsonl(paths.proposals, proposals)
+            state = read_json(paths.state, {})
+            state["labelled_through"] = max(chunk[-1]["date"], state.get("labelled_through", ""))
+            write_json(paths.state, state)
         labelled += chunk
         flags += new_flags
     return labelled, flags, cost, None
 
 
-def gate(paths, cfg, store, typed_all, labels, pending_props, user_text, bundled_text, ev, log):
+def guard_cases(paths):
+    cases = []
+    for raw in read_text(paths.guard).splitlines():
+        if raw.strip() and not raw.lstrip().startswith("#"):
+            heard, sep, expected = raw.partition("\t")
+            cases.append((heard.strip(), (expected if sep else heard).strip()))
+    return cases
+
+
+def gate(paths, cfg, store, typed_all, labels, pending_props, user_text, bundled_text, ev, log, guards):
     """Judges every pending proposal by code. Returns (accepted, verdict by line)."""
     with_heard = [d for d in store if (d.get("heard") or "").strip()]
     heard = [d["heard"] for d in with_heard]
     baseline = [typed_all[d["date"]] for d in with_heard]
-    guard = [g.strip() for g in read_text(paths.guard).splitlines() if g.strip() and not g.startswith("#")]
+    guard = [heard for heard, _ in guards]
+    expected = [want for _, want in guards]
     by_date = collections.defaultdict(list)
     for l in labels:
         by_date[l["date"]].append(l)
 
-    with TempVocabulary(paths, user_text, "base") as base_file:
-        guard_base = canonicalize(cfg, guard, base_file)
+    with temp_vocabulary(user_text) as base_file:
         try:
             base_scores = ev.score(base_file)
             eval_heard = ev.heard(base_file) if base_scores else {}
@@ -745,21 +806,23 @@ def gate(paths, cfg, store, typed_all, labels, pending_props, user_text, bundled
     base_errors = sum(s[0] for s in base_scores.values()) if base_scores else None
 
     verdicts = {}
+    base_hints = recognition_hints(bundled_text, user_text)
     for p in pending_props:
-        with TempVocabulary(paths, with_lines(user_text, [p["line"]]), "one") as candidate:
+        with temp_vocabulary(with_lines(user_text, [p["line"]])) as candidate:
             out = canonicalize(cfg, heard + guard + [eval_heard[rid] for rid in eval_ids], candidate)
         cand, cand_guard, cand_eval = out[:len(heard)], out[len(heard):len(heard) + len(guard)], out[len(heard) + len(guard):]
         cand_errors = sum(word_errors(t, eval_refs[rid])[0] for rid, t in zip(eval_ids, cand_eval)) if base_scores else None
-        v = text_gate(with_heard, baseline, cand, by_date, guard, guard_base, cand_guard, base_errors, cand_errors)
-        v["adds_term"] = rule_term(p["line"]) not in set(vocabulary_terms(bundled_text + "\n" + user_text))
+        v = text_gate(with_heard, baseline, cand, by_date, guard, expected, cand_guard, base_errors, cand_errors)
+        v["deferred"] = base_errors is None
+        v["changes_hints"] = recognition_hints(bundled_text, with_lines(user_text, [p["line"]])) != base_hints
         verdicts[p["line"]] = v
 
-    term_lines = [l for l, v in verdicts.items() if not v["why"] and v["adds_term"]]
+    term_lines = [l for l, v in verdicts.items() if not v["why"] and v["changes_hints"]]
     if term_lines:
-        log(f"audio gate for {len(term_lines)} new term(s)")
-        why = None
+        log(f"audio gate for {len(term_lines)} changed recognition hint(s)")
+        why, deferred = None, False
         try:
-            with TempVocabulary(paths, with_lines(user_text, term_lines), "terms") as candidate:
+            with temp_vocabulary(with_lines(user_text, term_lines)) as candidate:
                 scores = ev.score(candidate)
             changed = [rid for rid in scores if rid.startswith("P") and scores[rid][2] != base_scores[rid][2]]
             if sum(s[0] for s in scores.values()) > base_errors:
@@ -767,50 +830,101 @@ def gate(paths, cfg, store, typed_all, labels, pending_props, user_text, bundled
             elif changed:
                 why = f"audio gate: plain recording {changed[0]} changes"
         except RuntimeError as e:
-            why = f"audio gate: {e}"
+            why, deferred = f"audio gate: {e}", True
         for l in term_lines:
-            verdicts[l]["why"] = why
+            verdicts[l].update(why=why, deferred=deferred)
 
     passing = sorted((l for l, v in verdicts.items() if not v["why"]), key=lambda l: -len(verdicts[l]["fixes"]))
     for l in passing[cfg["max_rules"]:]:
-        verdicts[l]["why"] = "over the weekly limit"
+        verdicts[l].update(why="over the weekly limit", deferred=True)
     return passing[:cfg["max_rules"]], verdicts
 
 
-def run(dry_run, log=print):
+def schedule_due(last_success, now):
+    if not last_success:
+        return True
+    last = parse_time(last_success)
+    if now - last < dt.timedelta(days=6):
+        return False
+    # A daily wake-up can recover a missed Sunday without moving the weekly slot.
+    sunday = (now - dt.timedelta(days=(now.weekday() + 1) % 7)).replace(hour=10, minute=0, second=0, microsecond=0)
+    if sunday > now:
+        sunday -= dt.timedelta(days=7)
+    return last < sunday
+
+
+def run(dry_run, log=print, scheduled=False):
     paths = tuning_paths()
+    fd = os.open(paths.tuning, os.O_RDONLY)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            log("Another tune is running.")
+            return 0
+        state = read_json(paths.state, {})
+        if scheduled and not schedule_due(state.get("last_success"), dt.datetime.now().astimezone()):
+            log("Weekly tune already completed.")
+            return 0
+        return run_locked(paths, dry_run, log)
+    finally:
+        os.close(fd)
+
+
+def run_locked(paths, dry_run, log):
     cfg = load_config(paths)
     run_date = dt.date.today().isoformat()
-    for name in os.listdir(paths.tuning):  # left behind by a run that crashed
-        if name.startswith(".candidate-") or ".tmp-" in name:
-            os.remove(os.path.join(paths.tuning, name))
     bundled_text = read_text(cfg["bundled_vocabulary"])
     user_text = read_text(paths.user_vocabulary)
 
-    store = sync(paths, cfg)
+    store = sync(paths, cfg, persist=False)
     state = read_json(paths.state, {})
     through = state.get("labelled_through", "")
     pending = [d for d in store if d["date"] > through and (d.get("heard") or "").strip()]
     log(f"{len(store)} dictations stored, {len(pending)} to label")
 
-    with TempVocabulary(paths, user_text, "base") as base_file:
+    guards = guard_cases(paths)
+    with temp_vocabulary(user_text) as base_file:
+        guard_base = canonicalize(cfg, [heard for heard, _ in guards], base_file)
         typed = canonicalize(cfg, [d.get("heard") or "" for d in store], base_file)
     typed_by_date = {d["date"]: t for d, t in zip(store, typed)}
 
+    now = parse_time(now_iso())
+    pending_dates = {d["date"] for d in pending}
+    to_match = []
+    for d in store:
+        deadline = d.get("match_retry_until")
+        if deadline and parse_time(deadline) <= now:
+            del d["match_retry_until"]
+        if d["date"] in pending_dates or d.get("match_retry_until"):
+            to_match.append(d)
     unreachable = []
-    if pending:
-        msgs, unreachable = load_messages(cfg, parse_time(pending[0]["date"]) - dt.timedelta(seconds=5))
-        for d in pending:
+    if to_match:
+        msgs, unreachable = load_messages(cfg, parse_time(to_match[0]["date"]) - dt.timedelta(seconds=5))
+        for d in to_match:
             m = match(d, msgs)
-            if m:
+            if m and (not d.get("sent") or m[1] > d.get("sent_score", 0)):
                 d["sent"], d["sent_score"], d["sent_env"] = m
+                if d["date"] <= through:
+                    d["needs_relabel"] = True
+            if d.get("sent"):
+                d.pop("match_retry_until", None)
+            elif unreachable:
+                d.setdefault("match_retry_until", (now + dt.timedelta(days=14)).isoformat())
+    pending = [d for d in store if d["date"] in pending_dates or d.get("needs_relabel")]
+    if not dry_run:
         write_jsonl(paths.dictations, store)
 
     labels, proposals = read_jsonl(paths.labels), read_jsonl(paths.proposals)
     labelled, flags, cost, error = label(paths, cfg, pending, typed_by_date, labels, proposals,
-                                         user_text, bundled_text, run_date, log)
+                                         user_text, bundled_text, run_date, log, persist=not dry_run)
+    for d in labelled:
+        d.pop("needs_relabel", None)
+    if any(d["date"] <= through for d in labelled) and not dry_run:
+        write_jsonl(paths.dictations, store)
     report = {"run_date": run_date, "dry_run": dry_run, "labelled": labelled, "flags": flags, "cost": cost,
-              "error": error, "unreachable": unreachable, "typed_by_date": typed_by_date}
+              "error": error, "unreachable": unreachable, "typed_by_date": typed_by_date,
+              "guard_failures": [(h, want, got) for (h, want), got in zip(guards, guard_base) if want != got]}
     if error:
         return finish(paths, cfg, report, labels, store, user_text, bundled_text, None, [], {}, {}, log)
 
@@ -827,8 +941,8 @@ def run(dry_run, log=print):
             elif line:
                 p["line"] = line
     to_gate = [p for p in proposals if p["status"] == "pending" and p["line"] not in in_file]
-    ev = Eval(paths, cfg, bundled_text)
-    accepted, verdicts = gate(paths, cfg, store, typed_by_date, labels, to_gate, user_text, bundled_text, ev, log)
+    ev = Eval(paths, cfg, bundled_text, persist=not dry_run)
+    accepted, verdicts = gate(paths, cfg, store, typed_by_date, labels, to_gate, user_text, bundled_text, ev, log, guards)
 
     rejected = []
     if not dry_run:
@@ -836,7 +950,7 @@ def run(dry_run, log=print):
         backup = f"Vocabulary-{stamp}.txt"
         if accepted and read_text(paths.user_vocabulary) != user_text:
             for line in accepted:
-                verdicts[line]["why"] = "the vocabulary file changed during the run"
+                verdicts[line].update(why="the vocabulary file changed during the run", deferred=True)
             accepted = []
         if accepted:
             write_atomic(os.path.join(paths.backups, backup), user_text)
@@ -846,8 +960,10 @@ def run(dry_run, log=print):
             if p["line"] in accepted:
                 p.update(status="applied", why="", backup=backup, applied_at=run_date)
             else:
-                p["tries"] = p.get("tries", 0) + 1
                 p["why"] = v["why"]
+                if v["deferred"] or unreachable:
+                    continue
+                p["tries"] = p.get("tries", 0) + 1
                 if p["tries"] >= MAX_TRIES:
                     p["status"] = "rejected"
                     rejected.append(p)
@@ -871,7 +987,7 @@ def finish(paths, cfg, report, labels, store, user_text, bundled_text, ev, accep
     new_text = with_lines(user_text, accepted, f"Weekly tune {run_date}")
     est_after, eval_before, eval_after, after_typed = est, None, None, typed_by_date
     if ev is not None:
-        with TempVocabulary(paths, user_text, "base") as base_file, TempVocabulary(paths, new_text, "new") as new_file:
+        with temp_vocabulary(user_text) as base_file, temp_vocabulary(new_text) as new_file:
             if accepted:
                 after = canonicalize(cfg, [d.get("heard") or "" for d in store], new_file)
                 after_typed = {d["date"]: t for d, t in zip(store, after)}
@@ -910,6 +1026,14 @@ def finish(paths, cfg, report, labels, store, user_text, bundled_text, ev, accep
     else:
         lines.append("Recordings: not scored.")
 
+    missing = [rid for rid, _ in prompts(paths) if not os.path.isfile(os.path.join(paths.recordings, rid + ".wav"))]
+    if missing:
+        lines.append("Prompt IDs without a recording: " + ", ".join(missing))
+    if report["guard_failures"]:
+        lines += ["", "## Baseline guard failures", ""]
+        for heard, expected, actual in report["guard_failures"]:
+            lines.append(f"- {heard!r}: expected {expected!r}, got {actual!r}")
+
     lines += ["", "## Would apply" if dry else "## Applied", ""]
     for l in accepted:
         fixes = verdicts[l]["fixes"]
@@ -930,6 +1054,9 @@ def finish(paths, cfg, report, labels, store, user_text, bundled_text, ev, accep
         lines += [f"- {', '.join(repr(h) for h in g['heard'][:3])} for {g['meant']!r}: {g['dictations']} dictations"
                   for g in common]
     text = "\n".join(lines) + "\n"
+    if dry:
+        log(text)
+        return 1 if report["error"] else 0
     write_atomic(os.path.join(paths.reports, f"{run_date}.md"), text)
 
     row = [run_date, str(dry).lower(), str(len(labelled)), str(words), str(flagged_words),
@@ -944,6 +1071,10 @@ def finish(paths, cfg, report, labels, store, user_text, bundled_text, ev, accep
                    if not report["error"] else "Labelling failed, see the report")
         subprocess.run(["osascript", "-e", f"display notification {json.dumps(summary)} with title \"Murmur tune\""],
                        capture_output=True)
+    if not report["error"] and not report["unreachable"] and eval_after and not any(
+            v.get("deferred") and v["why"] != "over the weekly limit" for v in verdicts.values()):
+        state = read_json(paths.state, {})
+        write_json(paths.state, dict(state, last_success=now_iso()))
     log(text)
     return 1 if report["error"] else 0
 
@@ -994,8 +1125,9 @@ def launch_agent(script, claude):
     log_file = os.path.expanduser("~/Library/Logs/Murmur/tune.log")
     return {
         "Label": LABEL,
-        "ProgramArguments": ["/usr/bin/python3", "-I", os.path.abspath(script), "run"],
-        "StartCalendarInterval": {"Weekday": 0, "Hour": 10, "Minute": 0},
+        "ProgramArguments": ["/usr/bin/python3", "-I", os.path.abspath(script), "run", "--scheduled"],
+        "RunAtLoad": True,
+        "StartCalendarInterval": {"Hour": 10, "Minute": 0},
         "StandardOutPath": log_file,
         "StandardErrorPath": log_file,
         "EnvironmentVariables": {"PATH": path},
@@ -1030,14 +1162,16 @@ def schedule(remove, log=print):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("run").add_argument("--dry-run", action="store_true")
+    run_parser = sub.add_parser("run")
+    run_parser.add_argument("--scheduled", action="store_true", help="skip if the weekly run already succeeded")
+    run_parser.add_argument("--dry-run", action="store_true")
     sub.add_parser("undo")
     sub.add_parser("eval")
     sub.add_parser("schedule").add_argument("--remove", action="store_true")
     args = parser.parse_args(argv)
     if args.command == "run":
         try:
-            return run(args.dry_run)
+            return run(args.dry_run, scheduled=args.scheduled)
         except Exception as e:  # a scheduled run must never fail silently
             if not os.environ.get("MURMUR_TUNE_QUIET"):
                 text = f"Failed: {str(e)[:120]}. See ~/Library/Logs/Murmur/tune.log"
