@@ -113,6 +113,8 @@ scripts/install.sh --debug     # run the real app (permissions need the signed b
 # What would Murmur type for this audio? Uses the same recognizer and vocabulary.
 say -o /tmp/sample.wav --data-format=LEI16@16000 "open tilde slash dot claude"
 ~/Applications/Murmur.app/Contents/MacOS/Murmur --transcribe /tmp/sample.wav
+# Compare the same recording with --engine dictation or --engine transcription.
+# The JSON engine name for transcription is "speech". The override lasts for one invocation.
 # --json prints {"file", "heard", "text", "engine"} per file; --user-vocabulary FILE replaces your vocabulary file
 
 # What would Murmur type for this raw recognition? One line out per line in.

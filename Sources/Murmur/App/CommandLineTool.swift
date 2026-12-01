@@ -20,7 +20,7 @@ enum CommandLineTool {
             run { try await transcribe(options) }
         case "--canonicalize":
             let options = parse(args.dropFirst())
-            guard options.files.isEmpty, !options.json else { usageError("--canonicalize reads stdin and takes no files") }
+            guard options.files.isEmpty, !options.json, options.engine == nil else { usageError("--canonicalize only accepts --user-vocabulary") }
             canonicalize(Vocabulary.load(userFile: options.userVocabulary))
         case "--status":
             printStatus()
@@ -28,10 +28,11 @@ enum CommandLineTool {
             run { try await SMAppService.mainApp.unregister() }
         case "--help", "-h":
             print("""
-                usage: Murmur [--transcribe [--user-vocabulary FILE] [--json] AUDIO... |
+                usage: Murmur [--transcribe [--engine dictation|transcription] [--user-vocabulary FILE] [--json] AUDIO... |
                                --canonicalize [--user-vocabulary FILE] | --status | --unregister-login-item]
                   --transcribe AUDIO...      print what Murmur would type for each audio file (the raw
                                              recognition goes to stderr as "heard: …")
+                    --engine MODE            use dictation or transcription for this command only
                     --json                   instead, print one JSON object per file:
                                              {"file", "heard", "text", "engine"}
                   --canonicalize             apply the vocabulary to each line of stdin, one line out per line in
@@ -49,6 +50,7 @@ enum CommandLineTool {
 
     private struct Options {
         var userVocabulary = Vocabulary.userFileURL
+        var engine: TranscriptionEngine.Kind?
         var json = false
         var files: [String] = []
     }
@@ -58,6 +60,12 @@ enum CommandLineTool {
         var rest = args[...]
         while let arg = rest.popFirst() {
             switch arg {
+            case "--engine":
+                switch rest.popFirst() {
+                case "dictation": options.engine = .dictation
+                case "transcription": options.engine = .speech
+                default: usageError("--engine needs dictation or transcription")
+                }
             case "--json":
                 options.json = true
             case "--user-vocabulary":
@@ -121,7 +129,7 @@ enum CommandLineTool {
     /// Each file gets a fresh analyzer, so its timestamps start at zero.
     private static func transcribe(_ options: Options) async throws {
         let vocabulary = Vocabulary.load(userFile: options.userVocabulary)
-        let kind = TranscriptionEngine.Kind.current
+        let kind = options.engine ?? TranscriptionEngine.Kind.current
         for file in options.files {
             let module = TranscriptionEngine.makeModule(kind)
             let analyzer = try await TranscriptionEngine.makeAnalyzer(for: module, vocabulary: vocabulary)
