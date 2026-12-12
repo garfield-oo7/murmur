@@ -142,7 +142,7 @@ enum CommandLineTool {
                 guard !options.realtime else { usageError("--realtime doesn't support --engine hinglish yet") }
                 async let english = fileWords(file, TranscriptionEngine.makeModule(.mixed) as! SpeechTranscriber)
                 async let hinglish = fileWords(file, TranscriptionEngine.makeHinglishModule())
-                let raw = WordFusion.fuse(try await english, try await hinglish, penalty: TranscriptionEngine.hinglishPenalty)
+                let raw = WordFusion.fuse(try await english, try await hinglish).text
                 try printResult(file: file, raw: raw, text: vocabulary.canonicalize(raw), kind: kind, options: options, clock: nil)
                 continue
             }

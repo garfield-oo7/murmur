@@ -33,7 +33,7 @@ enum TranscriptionEngine {
             switch self {
             case .dictation: "Dictation (takes vocabulary hints)"
             case .speech: "Transcription (more accurate)"
-            case .mixed: "English + Hinglish (picks per word)"
+            case .mixed: "English + Hinglish"
             }
         }
 
@@ -90,11 +90,6 @@ enum TranscriptionEngine {
     /// Hindi in Latin script ("mujhe kal ki meeting ke liye") and keeps English words English.
     static let hinglishLocale = Locale(identifier: "mul-IN")
     static func makeHinglishModule() -> SpeechTranscriber { wordModule(hinglishLocale) }
-
-    /// Subtracted from the Hinglish model's confidence before comparing: it reports higher
-    /// confidence than the English model on English. 0.2 kept the 106 English eval
-    /// recordings within 0.2 points of English alone (2026-12-12); retune on Hinglish takes.
-    static let hinglishPenalty = 0.2
 
     /// Final results only, with per-word confidence and timing for `WordFusion`.
     private static func wordModule(_ locale: Locale) -> SpeechTranscriber {

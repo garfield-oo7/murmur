@@ -156,7 +156,7 @@ final class DictationSession {
             collector = Task {
                 async let first = TranscriptionEngine.words(of: english)
                 async let second = TranscriptionEngine.words(of: hinglish)
-                return WordFusion.fuse(try await first, try await second, penalty: TranscriptionEngine.hinglishPenalty)
+                return WordFusion.fuse(try await first, try await second).text
             }
             try await hinglishAnalyzer.start(inputSequence: source.pipe.makeMirrorStream())
         } else {
