@@ -330,27 +330,64 @@ private let vocabulary = Vocabulary(text: """
     @Test func picksTheSurerRecognizerForEachStretch() {
         let english = [w("Mujhe,", 0.52, 0.0, 0.5), w("meeting", 0.93, 0.8, 1.1), w("Dekh", 0.24, 1.7, 1.9)]
         let hinglish = [w("mujhe", 0.99, 0.0, 0.4), w("meeting", 0.98, 0.84, 1.0), w("deck", 0.86, 1.5, 1.9)]
-        #expect(WordFusion.fuse(english, hinglish, penalty: 0.2) == "mujhe meeting deck")
+        #expect(WordFusion.fuse(english, hinglish, penalty: 0.2).text == "mujhe meeting deck")
     }
 
     @Test func penaltyKeepsEnglishWhenBothAreSure() {
         let english = [w("review,", 0.85, 1.8, 2.1)]
         let hinglish = [w("review", 0.95, 1.8, 2.1)]
-        #expect(WordFusion.fuse(english, hinglish, penalty: 0.2) == "review,")
-        #expect(WordFusion.fuse(english, hinglish, penalty: 0) == "review")
+        #expect(WordFusion.fuse(english, hinglish, penalty: 0.2).text == "review,")
+        #expect(WordFusion.fuse(english, hinglish, penalty: 0).text == "review")
     }
 
     @Test func overlappingWordsDecideTogether() {
         // One recognizer hears two words where the other hears one: the stretch is decided as a whole.
         let english = [w("Machkalki,", 0.14, 0.6, 1.4)]
         let hinglish = [w("majh", 0.6, 0.48, 0.9), w("kal", 0.9, 0.9, 1.3)]
-        #expect(WordFusion.fuse(english, hinglish, penalty: 0.2) == "majh kal")
+        #expect(WordFusion.fuse(english, hinglish, penalty: 0.2).text == "majh kal")
+    }
+
+    @Test func weakEnglishIslandDoesNotBreakHindi() {
+        let english = [w("much", 0.1, 0, 1), w("or", 0.9, 1, 2), w("call", 0.1, 2, 3)]
+        let hinglish = [w("mujhe", 0.95, 0, 1), w("aur", 0.7, 1, 2), w("kal", 0.95, 2, 3)]
+        let result = WordFusion.fuse(english, hinglish)
+        #expect(result.text == "mujhe aur kal")
+        #expect(result.containsHindi)
+    }
+
+    @Test func sustainedEnglishCanPayForBothSwitches() {
+        let english = [w("much", 0.1, 0, 1), w("sales", 0.9, 1, 2), w("report", 0.9, 2, 3), w("call", 0.1, 3, 4)]
+        let hinglish = [w("mujhe", 0.95, 0, 1), w("sails", 0.4, 1, 2), w("riport", 0.4, 2, 3), w("kal", 0.95, 3, 4)]
+        #expect(WordFusion.fuse(english, hinglish).text == "mujhe sales report kal")
+    }
+
+    @Test func missingWordsCompeteWithSilence() {
+        let hindi = [w("aaj", 0.99, 0, 1), w("batao", 0.99, 2, 3)]
+        let english = [w("age", 0.1, 0, 1), w("budget", 0.98, 1, 2), w("but", 0.1, 2, 3), w("Ke.", 0.48, 3, 4)]
+        #expect(WordFusion.fuse(english, hindi).text == "aaj budget batao")
+        #expect(WordFusion.fuse([english[0], english[3]], [hindi[0]]).text == "aaj")
+    }
+
+    @Test func switchingDoesNotRepeatAWronglyTimedWord() {
+        let english = [w("say", 0.1, 0, 1), w("Follow", 0.98, 1, 2)]
+        let hinglish = [w("se", 0.98, 0, 0.5), w("follow", 0.9, 0.5, 1), w("up", 0.2, 1, 2)]
+        #expect(WordFusion.fuse(english, hinglish).text == "se follow up")
+        #expect(WordFusion.fuse([w("go", 0.95, 0, 1), w("go", 0.95, 1, 2)], []).text == "go go")
+    }
+
+    @Test func aMinorHinglishCorrectionDoesNotTriggerTranslation() {
+        let english = [w("can", 1, 0, 1), w("you", 1, 1, 2), w("please", 1, 2, 3), w("check", 1, 3, 4), w("it", 0.1, 4, 5)]
+        let hinglish = [w("kya", 0.1, 0, 4), w("this", 1, 4, 5)]
+        let result = WordFusion.fuse(english, hinglish)
+        #expect(result.text == "can you please check this")
+        #expect(!result.containsHindi)
     }
 
     @Test func keepsWordsOnlyOneRecognizerHeard() {
         let english = [w("Hello", 0.9, 0.0, 0.4)]
         let hinglish = [w("yaar", 0.8, 1.0, 1.3)]
-        #expect(WordFusion.fuse(english, hinglish, penalty: 0.2) == "Hello yaar")
-        #expect(WordFusion.fuse([], [], penalty: 0.2) == "")
+        #expect(WordFusion.fuse(english, hinglish, penalty: 0.2).text == "Hello yaar")
+        #expect(WordFusion.fuse([], [w(" kal ", 0.3, 0, 1)]).text == "kal")
+        #expect(WordFusion.fuse([], [], penalty: 0.2).text == "")
     }
 }
