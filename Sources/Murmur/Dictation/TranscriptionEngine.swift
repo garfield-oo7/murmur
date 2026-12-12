@@ -64,7 +64,9 @@ enum TranscriptionEngine {
             DictationTranscriber(locale: locale, contentHints: [], transcriptionOptions: [.punctuation],
                                  reportingOptions: [.volatileResults], attributeOptions: [])
         case .speech:
-            SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [.volatileResults],
+            SpeechTranscriber(locale: locale, transcriptionOptions: [],
+                              reportingOptions: ProcessInfo.processInfo.environment["MURMUR_FAST_RESULTS"] == "1"
+                                  ? [.volatileResults, .fastResults] : [.volatileResults],
                               attributeOptions: [])
         }
     }

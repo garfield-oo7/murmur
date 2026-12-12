@@ -33,6 +33,8 @@ enum CommandLineTool {
                   --transcribe AUDIO...      print what Murmur would type for each audio file (the raw
                                              recognition goes to stderr as "heard: …")
                     --engine MODE            use dictation or transcription for this command only
+                  --realtime               feed each file at speaking speed, like the mic, and report how
+                                           long words take to appear (JSON: firstWordMs, medianLagMs)
                     --json                   instead, print one JSON object per file:
                                              {"file", "heard", "text", "engine"}
                   --canonicalize             apply the vocabulary to each line of stdin, one line out per line in
@@ -52,6 +54,7 @@ enum CommandLineTool {
         var userVocabulary = Vocabulary.userFileURL
         var engine: TranscriptionEngine.Kind?
         var json = false
+        var realtime = false
         var files: [String] = []
     }
 
@@ -68,6 +71,8 @@ enum CommandLineTool {
                 }
             case "--json":
                 options.json = true
+            case "--realtime":
+                options.realtime = true
             case "--user-vocabulary":
                 guard let path = rest.popFirst() else { usageError("--user-vocabulary needs a file") }
                 options.userVocabulary = URL(filePath: path)
@@ -133,16 +138,46 @@ enum CommandLineTool {
         for file in options.files {
             let module = TranscriptionEngine.makeModule(kind)
             let analyzer = try await TranscriptionEngine.makeAnalyzer(for: module, vocabulary: vocabulary)
+            let clock = LatencyClock()
             let collector = Task {
                 var transcript = LiveTranscript()
-                for try await segment in TranscriptionEngine.results(of: module) { transcript.add(segment) }
+                for try await segment in TranscriptionEngine.results(of: module) {
+                    clock.saw(segment)
+                    transcript.add(segment)
+                }
                 return transcript.text
             }
-            try await analyzer.start(inputAudioFile: AVAudioFile(forReading: URL(filePath: file)), finishAfterFile: true)
+            if options.realtime {
+                let provider = try await AssetInputSequenceProvider.provider(from: AVURLAsset(url: URL(filePath: file)),
+                                                                             compatibleWith: [module])
+                let paced = AsyncStream<AnalyzerInput> { continuation in
+                    let box = Unchecked(value: provider)
+                    Task.detached(priority: .userInitiated) {
+                        clock.start()
+                        var fed = 0.0
+                        do {
+                            for try await input in box.value.analyzerInputs {
+                                fed += input.bufferDuration.seconds
+                                try await Task.sleep(until: clock.t0! + .seconds(fed), clock: .continuous)
+                                continuation.yield(input)
+                            }
+                        } catch {}
+                        continuation.finish()
+                    }
+                }
+                try await analyzer.start(inputSequence: paced)
+                try await analyzer.finalizeAndFinishThroughEndOfInput()
+            } else {
+                try await analyzer.start(inputAudioFile: AVAudioFile(forReading: URL(filePath: file)), finishAfterFile: true)
+            }
             let raw = try await collector.value
             let text = vocabulary.canonicalize(raw)
             if options.json {
-                let object = ["file": file, "heard": raw, "text": text, "engine": kind.rawValue]
+                var object: [String: Any] = ["file": file, "heard": raw, "text": text, "engine": kind.rawValue]
+                if options.realtime {
+                    object["firstWordMs"] = clock.firstWordMs ?? -1
+                    object["medianLagMs"] = clock.medianLagMs ?? -1
+                }
                 let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
                 print(String(decoding: data, as: UTF8.self))
             } else {
@@ -150,5 +185,31 @@ enum CommandLineTool {
                 print(text)
             }
         }
+    }
+}
+
+/// For `--realtime`: how far behind the audio the recognizer's text is. Lag of a result is
+/// the wall time it arrived minus the moment the audio it covers ended. First word is the
+/// wall time of the first non-empty result minus the moment that speech began.
+nonisolated private final class LatencyClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private(set) var t0: ContinuousClock.Instant?
+    private var first: Double?
+    private var lags: [Double] = []
+
+    func start() { lock.withLock { t0 = .now } }
+
+    func saw(_ segment: LiveTranscript.Segment) {
+        lock.withLock {
+            guard let t0, !segment.text.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+            let elapsed = (ContinuousClock.now - t0) / .milliseconds(1)
+            if first == nil { first = elapsed - segment.range.start.seconds * 1000 }
+            if !segment.isFinal { lags.append(elapsed - segment.range.end.seconds * 1000) }
+        }
+    }
+
+    var firstWordMs: Int? { lock.withLock { first.map { Int($0) } } }
+    var medianLagMs: Int? {
+        lock.withLock { lags.isEmpty ? nil : Int(lags.sorted()[lags.count / 2]) }
     }
 }
