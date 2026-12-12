@@ -27,12 +27,13 @@ enum TranscriptionEngine {
     /// drops words at the edges. It ignores recognition hints, so vocabulary only fixes its
     /// output afterwards; DictationTranscriber takes the hints.
     enum Kind: String, CaseIterable, Identifiable {
-        case dictation, speech
+        case dictation, speech, mixed
         var id: String { rawValue }
         var title: String {
             switch self {
             case .dictation: "Dictation (takes vocabulary hints)"
             case .speech: "Transcription (more accurate)"
+            case .mixed: "English + Hinglish (picks per word)"
             }
         }
 
@@ -80,7 +81,44 @@ enum TranscriptionEngine {
                 : (liveResults ? [.volatileResults] : [])
             return SpeechTranscriber(locale: locale, transcriptionOptions: [],
                                      reportingOptions: reporting, attributeOptions: [])
+        case .mixed:
+            return wordModule(locale)
         }
+    }
+
+    /// The second recognizer for `.mixed`: Apple's multilingual Indian model, which writes
+    /// Hindi in Latin script ("mujhe kal ki meeting ke liye") and keeps English words English.
+    static let hinglishLocale = Locale(identifier: "mul-IN")
+    static func makeHinglishModule() -> SpeechTranscriber { wordModule(hinglishLocale) }
+
+    /// Subtracted from the Hinglish model's confidence before comparing: it reports higher
+    /// confidence than the English model on English. 0.2 kept the 106 English eval
+    /// recordings within 0.2 points of English alone (2026-12-12); retune on Hinglish takes.
+    static let hinglishPenalty = 0.2
+
+    /// Final results only, with per-word confidence and timing for `WordFusion`.
+    private static func wordModule(_ locale: Locale) -> SpeechTranscriber {
+        SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [],
+                          attributeOptions: [.transcriptionConfidence, .audioTimeRange])
+    }
+
+    /// Analyzer for the Hinglish model (no recognition hints: it ignores them).
+    static func makeWordAnalyzer(for module: SpeechTranscriber) -> SpeechAnalyzer {
+        SpeechAnalyzer(modules: [module], options: options)
+    }
+
+    /// Every word a `wordModule` settles on, in order.
+    static func words(of module: SpeechTranscriber) async throws -> [RecognizedWord] {
+        var words: [RecognizedWord] = []
+        for try await result in module.results where result.isFinal {
+            for run in result.text.runs {
+                let text = String(result.text[run.range].characters)
+                guard !text.trimmingCharacters(in: .whitespaces).isEmpty, let range = run.audioTimeRange else { continue }
+                words.append(RecognizedWord(text: text, confidence: run.transcriptionConfidence ?? 0,
+                                            start: range.start.seconds, end: range.end.seconds))
+            }
+        }
+        return words
     }
 
     /// Streaming caption module run in parallel with `SpeechTranscriber`: `DictationTranscriber`

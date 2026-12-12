@@ -422,3 +422,204 @@ I can help you with your homework and vice versa.
 She likes cats more than dogs, and her husband is the other way around, vice versa.
 I'll be gone for two weeks in January.
 It took weeks to get the permit approved.
+# Everyday romanized Hinglish, for the English + Hinglish engine.
+Yaar aaj mummy ne rajma chawal banaye hain, full mood set hai.
+Tune lunch kiya ya abhi bhi meeting mein phasa hua hai?
+Main toh bas Maggi bana ke kha raha hoon.
+Bhai woh naya momos wala stall try kiya kya tune?
+Kal raat Swiggy se biryani order ki thi, ekdum bekaar nikli.
+Chai peeni hai, ek minute ruk, main abhi aaya.
+Diwali ke liye mummy ne itni saari mithai bana di hai ki poochho mat.
+Pizza mangwa lein kya aaj raat?
+Tere ghar ke paas wala dosa center abhi bhi khula hai kya?
+Diet pe hoon yaar, sirf salad aur dal kha raha hoon aajkal.
+Kal ka match dekha? Kohli ne kya shot maara last over mein!
+Bhai India ki batting phir se collapse ho gayi, I can't even.
+Score kya hua abhi, main office mein hoon toh check nahi kar pa raha.
+Sunday ko society wale ground pe box cricket khelne chalega?
+Umpire ka woh decision clearly galat tha, DRS bhi kuch nahi kar paya.
+World Cup ke tickets mil gaye kya tujhe?
+Papa toh match ke time TV ke saamne se hilte hi nahi hain.
+Yeh bowler bahut overrated hai honestly, har match mein runs leak karta hai.
+Last ball pe chakka, maza aa gaya yaar!
+IPL auction mein is baar kaun sa player sabse mehenga gaya?
+Goa ka plan finally lock karte hain ya phir se har saal ki tarah last moment pe cancel ho jayega?
+Main soch raha hoon December mein Manali chala jaaun.
+Flight ke tickets abhi book kar le, baad mein rates double ho jayenge.
+Homestay bahut accha tha, owner aunty ne ghar jaisa khana khilaya.
+Bhai Ladakh trip ki photos bhej na group pe.
+Train do ghante late hai, station pe baithe baithe bore ho raha hoon.
+Weekend pe Lonavala chalte hain, bas ek din ka trip.
+Packing abhi tak shuru bhi nahi ki maine, kal subah nikalna hai.
+Wahan network bilkul nahi tha, isliye call nahi utha paya.
+Next year ka plan hai Europe, paise abhi se save kar raha hoon.
+Kal exam hai aur maine ek bhi chapter revise nahi kiya.
+Beta, padhai kaisi chal rahi hai, sab theek hai na?
+Assignment ki deadline kal raat twelve baje tak hai.
+Yeh professor itna fast padhata hai ki kuch samajh hi nahi aata.
+Notes bhej de na please, main lecture miss kar gaya tha.
+Results aa gaye, eighty five percent aaye hain!
+Main abhi library mein hoon, thoda dheere bol.
+GATE ki preparation ke liye coaching join karun ya self study karun?
+Group project mein sab kaam mujhe hi karna padta hai, as usual.
+Mummy, main padh rahi hoon, baad mein call karti hoon.
+Sorry guys, mera mic mute tha, main bol raha tha ki kya hum deadline thodi extend kar sakte hain.
+Manager ne phir se Friday evening meeting rakh di, kya hi bolun.
+Can you share your screen, mujhe dashboard dikh nahi raha.
+Client ka feedback aa gaya hai, thode changes karne padenge.
+Aaj work from home hai toh pajama mein hi call le raha hoon.
+Appraisal ka kuch update aaya kya tere yahan?
+Yeh task EOD tak close kar dena, kal demo hai.
+Bhai mera laptop hang ho gaya, ek minute mein rejoin karta hoon.
+Standup jaldi khatam karo yaar, bahut kaam pending hai.
+HR ne naya policy mail bheja hai, kisi ne padha kya?
+Naya phone le liya maine, camera ekdum mast hai.
+WiFi baar baar disconnect ho raha hai, kya tum mujhe sun pa rahe ho?
+Papa ko WhatsApp pe video call karna sikhaya aaj finally.
+Yeh app update ke baad bahut slow ho gaya hai.
+ChatGPT se poocha toh usne bhi galat answer de diya.
+Laptop ki battery do ghante bhi nahi chalti ab.
+Tera video freeze ho gaya hai, camera band karke try kar.
+Mummy ne phir se forward wala fake news bheja family group pe.
+Bhai iPhone lun ya Android, tu kya suggest karega?
+Mera charger kahin kho gaya, tera wala de dena kal.
+Sale chal rahi hai Myntra pe, kuch lena hai toh abhi le le.
+Yeh kurta sirf five hundred ka mila, achha hai na?
+Online order kiya tha, galat size aa gaya, ab return karna padega.
+Sarojini market chalein Saturday ko?
+Shaadi ke liye lehenga abhi tak final nahi hua.
+Dukaandar ne pehle do hazaar bola, maine bargain karke aath sau mein le liya.
+Amazon delivery wala kab se ghar ke bahar khada hai.
+Mummy ko birthday pe kya gift dun, kuch idea de na.
+Itna mehenga kyun hai yeh, online toh sasta mil raha tha.
+Grocery khatam ho gayi, Blinkit se mangwa leta hoon.
+Kal se gym shuru kar raha hoon, pakka promise.
+Thoda sardard ho raha hai, shayad screen time zyada ho gaya.
+Dadi ki tabiyat ab kaisi hai, doctor ne kya bola?
+Bhai roz subah walk pe jaana start kar, bahut farak padega.
+Mujhe thoda cold ho gaya hai, isliye awaaz ajeeb aa rahi hai.
+Neend hi poori nahi hoti aajkal, raat bhar phone chalata rehta hoon.
+Blood test ki report aa gayi, vitamin D kam hai.
+Yoga class join ki hai, pehle din hi body toot gayi.
+Paani zyada piya kar, garmi bahut hai.
+Doctor ne bola hai sugar kam karo, toh mithai band.
+Hello, haan beta, awaaz aa rahi hai, tum dikh nahi rahe ho.
+Mummy, camera thoda upar karo, sirf aapka maatha dikh raha hai.
+Nani se baat kar le, unko bahut yaad aa rahi thi teri.
+Bua ji ki beti ki shaadi February mein fix ho gayi hai.
+Papa, aap phone ulta pakad ke baithe ho.
+Chhotu ne aaj school mein first prize jeeta!
+Didi ka call aaya tha, woh next month India aa rahi hai.
+Ghar pe sab kaise hain, sab theek hai na?
+Arre pehle bata deta, main bhi aa jaata.
+Kitne dino baad baat ho rahi hai, kahan gayab tha tu?
+Bas yaar, kuch khaas nahi, wahi routine chal raha hai.
+Tu itna busy kab se ho gaya bhai?
+Main abhi traffic mein hoon, ghar pahunch ke call karta hoon.
+Ek second, doorbell baji hai, courier aaya hoga.
+Bahut late ho gaya, kal baat karte hain, good night.
+Weekend pe kya scene hai?
+Seriously yaar, tujhe har cheez last minute pe yaad aati hai.
+Mujhe toh pehle se pata tha yeh hone wala hai.
+Chalo theek hai, phir milte hain next week.
+Yeh sab chhod, pehle bata naukri kaisi chal rahi hai.
+Aaj office canteen mein chhole bhature the, full heavy ho gaya.
+Raat ko ghar aake kuch banane ka mann hi nahi karta.
+Mummy ke haath ke aloo paratha ki baat hi alag hai.
+Yahan Bangalore mein proper North Indian khana milna mushkil hai.
+Street food khana hai toh Chandni Chowk chalo.
+Bhai maine paneer tikka first time banaya, surprisingly accha bana.
+Cold coffee peene chalein shaam ko?
+Breakfast skip kar diya aaj, ab bahut bhookh lagi hai.
+Restaurant ka bill dekh ke hosh ud gaye.
+Mere liye bhi ek plate golgappe order kar dena.
+Rohit ki captaincy mein team bahut balanced lag rahi hai.
+Rain ki wajah se match abandon ho gaya, sab ka mood kharab.
+Test cricket boring nahi hai yaar, tum log samajhte nahi ho.
+Fantasy team banayi thi, saare players zero pe out ho gaye.
+Bachpan mein gully cricket khelte waqt kitne sheeshe tode the humne.
+Highlights dekh lunga raat ko, abhi kaam hai.
+Final mein Australia se hi khelna hai, tension ho rahi hai.
+Office mein sab log laptop pe chupke se match dekh rahe the.
+Yeh naya fast bowler toh ekdum rocket hai.
+Super over tak gaya match, dil ki dhadkan ruk gayi thi.
+Rishikesh mein rafting ki, ekdum thrilling experience tha.
+Visa appointment mil hi nahi raha, sab slots full hain.
+Hotel ka room photos mein kuch aur tha aur asli mein kuch aur.
+Road trip pe chalte hain, meri car le lenge.
+Airport pe security line itni lambi thi ki flight miss hote hote bachi.
+Jaipur ka weather abhi kaisa hai, jaane layak hai?
+Wapas aake bhi trip wala hangover nahi gaya.
+Itinerary bana di hai, Google Doc mein share kar diya hai.
+Pahadon mein jaake sach mein dimaag shaant ho jaata hai.
+Is baar Diwali pe ghar nahi aa paunga, tickets hi nahi mil rahe.
+Online classes mein toh bas camera off karke so jaate the.
+Mera thesis submission next week hai, bilkul time nahi hai.
+Beta, abroad jaane ka socha hai toh IELTS ki tayyari shuru karo.
+Yeh coding assignment raat bhar baith ke solve kiya.
+Viva mein external ne aisa sawaal poocha ki dimaag blank ho gaya.
+Hostel ka khana itna bura hai ki roz Maggi khani padti hai.
+Placement season shuru ho gaya, sab log tension mein hain.
+Maths mein hamesha se weak tha, abhi bhi hoon.
+Teacher ne parents meeting bulayi hai, ab toh gaya main.
+College ke din hi best the yaar, koi tension nahi thi.
+Mera promotion ho gaya, party toh banti hai!
+Notice period khatam hone mein bas ek hafta bacha hai.
+Kya hum yeh discussion offline kar sakte hain, time ho gaya.
+Sprint planning mein phir se saare tickets mujhe assign ho gaye.
+Boss bol rahe hain weekend pe bhi available rehna.
+Main next slide pe move karta hoon, koi question ho toh batana.
+Interview kaisa gaya? Unhone salary ke baare mein kuch bola?
+Office wapas jaana padega ab, hybrid model aa gaya hai.
+Is quarter ke targets toh impossible lag rahe hain.
+Please sab log apna status update Slack pe daal dena.
+Gaming laptop lena hai, budget around one lakh hai.
+Instagram pe reel daali thi, ten thousand views aa gaye!
+Password bhool gaya, OTP bhi nahi aa raha.
+Mummy ne galti se saare photos delete kar diye phone se.
+Smartwatch le li hai, ab din bhar steps count karta rehta hoon.
+Netflix ka password share kar de na yaar.
+Is AI tool se ek minute mein poori presentation ban gayi.
+Mera phone gir gaya aur screen crack ho gayi.
+Software update karne mein poora din nikal gaya.
+Zoom pe background blur kar le, peeche kapde pade hain.
+Flipkart Big Billion sale mein naya TV le liya.
+Shopping karne gaye the sirf ek shirt lene, aur wapas aaye toh haath mein aath bags the aur wallet khaali.
+Cash on delivery select kiya tha, change hi nahi hai mere paas.
+Sabzi wale bhaiya ne aaj dhaniya free mein nahi diya.
+Yeh shoes bahut comfortable hain, roz pehen raha hoon.
+Mall mein itni bheed thi ki kuch dekh hi nahi paye.
+Wishlist mein daal diya hai, salary aane pe le lunga.
+Return policy padh li thi na pehle?
+Bhabhi ke liye saree leni hai, koi achhi shop pata hai?
+Credit card ka bill dekh ke shopping se tauba kar li.
+Back pain ho raha hai, chair bilkul ergonomic nahi hai.
+Marathon ke liye training kar raha hoon, ten kilometre tak pahunch gaya.
+Mummy ka BP control mein hai ab, dawai time pe le rahi hain.
+Kaam ka bahut stress ho raha hai, therapy lene ka soch raha hoon.
+Do din se fever hai, isliye office nahi gaya.
+Junk food chhod diya hai, teen kilo kam hua.
+Dentist ke paas jaana hai, daant mein bahut dard hai.
+Sunday ko sab log full body checkup karwa lete hain.
+Covid ke baad se immunity weak ho gayi hai.
+Ghar ka khana aur achhi neend, bas yahi secret hai.
+Beta, khana time pe kha lena, bahar ka mat khana.
+Papa ne finally smartphone chalana seekh liya, ab roz subah saat baje sabko good morning wale flowers bhejte hain.
+Chachu ka naya ghar dekha kya video call pe?
+Mummy pooch rahi hain ki shaadi ke baare mein kab sochega.
+Bhai ka result aaya, IIT mein select ho gaya!
+Dadu, aapki awaaz kat rahi hai, phone paas laao.
+Sab log ek saath screen pe aao, screenshot lete hain.
+Holi pe sab cousins ghar aa rahe hain, tu bhi aaja.
+Kutta bahut bhonk raha hai, mic mute kar deta hoon.
+Mausi bol rahi thi tu bahut patla ho gaya hai.
+Haan haan, sun raha hoon, bolo.
+Yeh sab chhodo, pehle batao ghar kab aa rahe ho.
+Network ki problem hai, main thodi der mein dobara call karta hoon.
+Accha suno, kal ka plan raat tak confirm kar dena.
+Itne saalon baad bhi tu bilkul nahi badla.
+Theek hai, main sabko group pe message kar deta hoon.
+Bas kar yaar, hasa hasa ke pet dard ho gaya.
+Chal ab rakhta hoon, mummy bula rahi hain.
+Phir milte hain, apna dhyan rakhna.
+Bye bye, love you sab ko!
