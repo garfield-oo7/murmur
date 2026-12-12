@@ -321,3 +321,36 @@ private let vocabulary = Vocabulary(text: """
         #expect(t.text == "One, two three")
     }
 }
+
+@Suite struct WordFusionTests {
+    private func w(_ text: String, _ confidence: Double, _ start: Double, _ end: Double) -> RecognizedWord {
+        RecognizedWord(text: text, confidence: confidence, start: start, end: end)
+    }
+
+    @Test func picksTheSurerRecognizerForEachStretch() {
+        let english = [w("Mujhe,", 0.52, 0.0, 0.5), w("meeting", 0.93, 0.8, 1.1), w("Dekh", 0.24, 1.7, 1.9)]
+        let hinglish = [w("mujhe", 0.99, 0.0, 0.4), w("meeting", 0.98, 0.84, 1.0), w("deck", 0.86, 1.5, 1.9)]
+        #expect(WordFusion.fuse(english, hinglish, penalty: 0.2) == "mujhe meeting deck")
+    }
+
+    @Test func penaltyKeepsEnglishWhenBothAreSure() {
+        let english = [w("review,", 0.85, 1.8, 2.1)]
+        let hinglish = [w("review", 0.95, 1.8, 2.1)]
+        #expect(WordFusion.fuse(english, hinglish, penalty: 0.2) == "review,")
+        #expect(WordFusion.fuse(english, hinglish, penalty: 0) == "review")
+    }
+
+    @Test func overlappingWordsDecideTogether() {
+        // One recognizer hears two words where the other hears one: the stretch is decided as a whole.
+        let english = [w("Machkalki,", 0.14, 0.6, 1.4)]
+        let hinglish = [w("majh", 0.6, 0.48, 0.9), w("kal", 0.9, 0.9, 1.3)]
+        #expect(WordFusion.fuse(english, hinglish, penalty: 0.2) == "majh kal")
+    }
+
+    @Test func keepsWordsOnlyOneRecognizerHeard() {
+        let english = [w("Hello", 0.9, 0.0, 0.4)]
+        let hinglish = [w("yaar", 0.8, 1.0, 1.3)]
+        #expect(WordFusion.fuse(english, hinglish, penalty: 0.2) == "Hello yaar")
+        #expect(WordFusion.fuse([], [], penalty: 0.2) == "")
+    }
+}

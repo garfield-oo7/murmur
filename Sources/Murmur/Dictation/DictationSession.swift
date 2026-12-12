@@ -29,6 +29,8 @@ final class DictationSession {
     private var run: PersistentRecognizer.Run?
     private var analyzer: SpeechAnalyzer?
     private var previewAnalyzer: SpeechAnalyzer?
+    /// `.mixed` only: the Hinglish recognizer, hearing the same audio as `analyzer`.
+    private var hinglishAnalyzer: SpeechAnalyzer?
     private var source: (any AudioSource)?
     private var collector: Task<String, any Error>?
     private var previewCollector: Task<Void, Never>?
@@ -74,7 +76,7 @@ final class DictationSession {
             throw DictationError.modelNotInstalled
         }
 
-        if engineKind == .speech {
+        if engineKind != .dictation {
             try await startSpeechSession()
             return
         }
@@ -111,20 +113,24 @@ final class DictationSession {
             preview = nil
         }
 
-        let module = TranscriptionEngine.makeModule(.speech, liveResults: preview == nil && onLiveText != nil)
+        let module = TranscriptionEngine.makeModule(engineKind, liveResults: preview == nil && onLiveText != nil)
         self.module = module
+        // English + Hinglish: both settle on words with confidences at the end; live text
+        // comes from the preview alone.
+        let hinglish = engineKind == .mixed ? TranscriptionEngine.makeHinglishModule() : nil
 
         let captureStart = ContinuousClock.now
         async let captured = startCapture(for: module)
-        async let prepared = prepareSpeechAnalyzers(module: module, preview: preview)
+        async let prepared = prepareSpeechAnalyzers(module: module, preview: preview, hinglish: hinglish)
 
         let source: any AudioSource
         do {
             source = try await captured
         } catch {
-            if let (main, live, _) = try? await prepared {
+            if let (main, live, second, _) = try? await prepared {
                 await main.cancelAndFinishNow()
                 await live?.cancelAndFinishNow()
+                await second?.cancelAndFinishNow()
             }
             throw error
         }
@@ -132,26 +138,36 @@ final class DictationSession {
         timings.captureStart = ContinuousClock.now - captureStart
         timings.source = source.name
 
-        let (analyzer, previewAnalyzer, prepareDuration): (SpeechAnalyzer, SpeechAnalyzer?, Duration)
+        let (analyzer, previewAnalyzer, hinglishAnalyzer, prepareDuration): (SpeechAnalyzer, SpeechAnalyzer?, SpeechAnalyzer?, Duration)
         do {
-            (analyzer, previewAnalyzer, prepareDuration) = try await prepared
+            (analyzer, previewAnalyzer, hinglishAnalyzer, prepareDuration) = try await prepared
         } catch {
             await source.stop()
             throw error
         }
         self.analyzer = analyzer
         self.previewAnalyzer = previewAnalyzer
+        self.hinglishAnalyzer = hinglishAnalyzer
         timings.prepare = prepareDuration
 
         // Collect results before starting so nothing early is missed.
         let publishPrimary = preview == nil
-        collector = Task { [weak self] in
-            var transcript = LiveTranscript()
-            for try await segment in TranscriptionEngine.results(of: module) {
-                transcript.add(segment)
-                if publishPrimary { self?.publish(transcript) }
+        if let hinglish, let hinglishAnalyzer, let english = module as? SpeechTranscriber {
+            collector = Task {
+                async let first = TranscriptionEngine.words(of: english)
+                async let second = TranscriptionEngine.words(of: hinglish)
+                return WordFusion.fuse(try await first, try await second, penalty: TranscriptionEngine.hinglishPenalty)
             }
-            return transcript.text
+            try await hinglishAnalyzer.start(inputSequence: source.pipe.makeMirrorStream())
+        } else {
+            collector = Task { [weak self] in
+                var transcript = LiveTranscript()
+                for try await segment in TranscriptionEngine.results(of: module) {
+                    transcript.add(segment)
+                    if publishPrimary { self?.publish(transcript) }
+                }
+                return transcript.text
+            }
         }
         if let preview, let previewAnalyzer {
             previewCollector = Task { [weak self] in
@@ -179,10 +195,12 @@ final class DictationSession {
 
     private func prepareSpeechAnalyzers(
         module: any SpeechModule,
-        preview: DictationTranscriber?
-    ) async throws -> (SpeechAnalyzer, SpeechAnalyzer?, Duration) {
+        preview: DictationTranscriber?,
+        hinglish: SpeechTranscriber?
+    ) async throws -> (SpeechAnalyzer, SpeechAnalyzer?, SpeechAnalyzer?, Duration) {
         let analyzer = try await TranscriptionEngine.makeAnalyzer(for: module, vocabulary: vocabulary)
         let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module])
+        let hinglishAnalyzer = hinglish.map { TranscriptionEngine.makeWordAnalyzer(for: $0) }
         let previewAnalyzer = preview.map { TranscriptionEngine.makeLivePreviewAnalyzer(for: $0) }
         let t = ContinuousClock.now
         async let mainPrep: Void = analyzer.prepareToAnalyze(in: format)
@@ -196,9 +214,11 @@ final class DictationSession {
                 return nil
             }
         }()
+        async let hinglishPrep: Void = hinglishAnalyzer?.prepareToAnalyze(in: format) ?? ()
         try await mainPrep
+        try await hinglishPrep
         let readyPreview = await previewPrep
-        return (analyzer, readyPreview, ContinuousClock.now - t)
+        return (analyzer, readyPreview, hinglishAnalyzer, ContinuousClock.now - t)
     }
 
     private func startFreshAnalyzer(input: some AsyncSequence<AnalyzerInput, Never> & Sendable) async throws {
@@ -252,7 +272,10 @@ final class DictationSession {
                 raw = try await collector?.value ?? ""
             }
         } else {
+            let second = hinglishAnalyzer
+            async let secondDone: Void = second?.finalizeAndFinishThroughEndOfInput() ?? ()
             try await analyzer?.finalizeAndFinishThroughEndOfInput()
+            try await secondDone
             raw = try await collector?.value ?? ""
         }
         heard = raw
@@ -270,6 +293,7 @@ final class DictationSession {
         previewCollector?.cancel()
         previewCollector = nil
         await analyzer?.cancelAndFinishNow()
+        await hinglishAnalyzer?.cancelAndFinishNow()
         collector?.cancel()
         recordStats()
     }

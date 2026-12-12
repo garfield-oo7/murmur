@@ -28,11 +28,12 @@ enum CommandLineTool {
             run { try await SMAppService.mainApp.unregister() }
         case "--help", "-h":
             print("""
-                usage: Murmur [--transcribe [--engine dictation|transcription] [--user-vocabulary FILE] [--json] AUDIO... |
+                usage: Murmur [--transcribe [--engine dictation|transcription|hinglish] [--user-vocabulary FILE] [--json] AUDIO... |
                                --canonicalize [--user-vocabulary FILE] | --status | --unregister-login-item]
                   --transcribe AUDIO...      print what Murmur would type for each audio file (the raw
                                              recognition goes to stderr as "heard: …")
-                    --engine MODE            use dictation or transcription for this command only
+                    --engine MODE            use dictation, transcription or hinglish (English and Hinglish
+                                           per word) for this command only
                   --realtime               feed each file at speaking speed, like the mic, and report how
                                            long words take to appear (JSON: firstWordMs, medianLagMs)
                     --json                   instead, print one JSON object per file:
@@ -67,7 +68,8 @@ enum CommandLineTool {
                 switch rest.popFirst() {
                 case "dictation": options.engine = .dictation
                 case "transcription": options.engine = .speech
-                default: usageError("--engine needs dictation or transcription")
+                case "hinglish": options.engine = .mixed
+                default: usageError("--engine needs dictation, transcription or hinglish")
                 }
             case "--json":
                 options.json = true
@@ -136,6 +138,14 @@ enum CommandLineTool {
         let vocabulary = Vocabulary.load(userFile: options.userVocabulary)
         let kind = options.engine ?? TranscriptionEngine.Kind.current
         for file in options.files {
+            if kind == .mixed {
+                guard !options.realtime else { usageError("--realtime doesn't support --engine hinglish yet") }
+                async let english = fileWords(file, TranscriptionEngine.makeModule(.mixed) as! SpeechTranscriber)
+                async let hinglish = fileWords(file, TranscriptionEngine.makeHinglishModule())
+                let raw = WordFusion.fuse(try await english, try await hinglish, penalty: TranscriptionEngine.hinglishPenalty)
+                try printResult(file: file, raw: raw, text: vocabulary.canonicalize(raw), kind: kind, options: options, clock: nil)
+                continue
+            }
             let preview: DictationTranscriber?
             if options.realtime, kind == .speech, !TranscriptionEngine.usesFastResults {
                 let candidate = TranscriptionEngine.makeLivePreviewModule()
@@ -201,19 +211,31 @@ enum CommandLineTool {
                 try await analyzer.start(inputAudioFile: AVAudioFile(forReading: URL(filePath: file)), finishAfterFile: true)
             }
             let raw = try await collector.value
-            let text = vocabulary.canonicalize(raw)
-            if options.json {
-                var object: [String: Any] = ["file": file, "heard": raw, "text": text, "engine": kind.rawValue]
-                if options.realtime {
-                    object["firstWordMs"] = clock.firstWordMs ?? -1
-                    object["medianLagMs"] = clock.medianLagMs ?? -1
-                }
-                let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
-                print(String(decoding: data, as: UTF8.self))
-            } else {
-                FileHandle.standardError.write(Data("heard: \(raw)\n".utf8))
-                print(text)
+            try printResult(file: file, raw: raw, text: vocabulary.canonicalize(raw), kind: kind, options: options,
+                            clock: options.realtime ? clock : nil)
+        }
+    }
+
+    private static func fileWords(_ file: String, _ module: SpeechTranscriber) async throws -> [RecognizedWord] {
+        let analyzer = TranscriptionEngine.makeWordAnalyzer(for: module)
+        async let words = TranscriptionEngine.words(of: module)
+        try await analyzer.start(inputAudioFile: AVAudioFile(forReading: URL(filePath: file)), finishAfterFile: true)
+        return try await words
+    }
+
+    private static func printResult(file: String, raw: String, text: String, kind: TranscriptionEngine.Kind,
+                                    options: Options, clock: LatencyClock?) throws {
+        if options.json {
+            var object: [String: Any] = ["file": file, "heard": raw, "text": text, "engine": kind.rawValue]
+            if let clock {
+                object["firstWordMs"] = clock.firstWordMs ?? -1
+                object["medianLagMs"] = clock.medianLagMs ?? -1
             }
+            let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
+            print(String(decoding: data, as: UTF8.self))
+        } else {
+            FileHandle.standardError.write(Data("heard: \(raw)\n".utf8))
+            print(text)
         }
     }
 }
@@ -221,7 +243,7 @@ enum CommandLineTool {
 /// For `--realtime`: how far behind the audio the recognizer's text is. Lag of a result is
 /// the wall time it arrived minus the moment the audio it covers ended. First word is the
 /// wall time of the first non-empty result minus the moment that speech began.
-nonisolated private final class LatencyClock: @unchecked Sendable {
+nonisolated final class LatencyClock: @unchecked Sendable {
     private let lock = NSLock()
     private(set) var t0: ContinuousClock.Instant?
     private var first: Double?

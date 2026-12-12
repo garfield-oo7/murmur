@@ -20,9 +20,10 @@ final class SpeechModel {
     let locale = Locale(identifier: "en-US")
     private static let log = Logger(subsystem: "io.github.garfield-oo7.Murmur", category: "speech-model")
 
-    /// Both engines, so switching in Settings never needs another download.
+    /// Every engine (and the Hinglish model), so switching in Settings never needs another download.
     private func makeModules() -> [any SpeechModule] {
         TranscriptionEngine.Kind.allCases.map { TranscriptionEngine.makeModule($0) }
+            + [TranscriptionEngine.makeHinglishModule(), TranscriptionEngine.makeLivePreviewModule()]
     }
 
     func refresh() async {
