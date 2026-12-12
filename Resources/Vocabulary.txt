@@ -343,7 +343,7 @@ Murmur app | mama app | MyMA app
 Murmur application | !murderer application | !moment application
 TouchDeck | !touch desk | !tocuhdesk | !tochdesk
 EpitopeMiner | !Epitope minor | !epic of minor | !epitome minor
-ReadKernel | ?red kernel [repo project app Yashraj site] | ?red colonel [repo project app Yashraj site]
+ReadKernel | ?red kernel [repo project app site] | ?red colonel [repo project app site]
 jackdaw-balatro | jack Balatro | Jacko Balatro
 Vocabulary.txt | vocabulary.ESC
 Claude Sonnet | clots on it | clot on it | clot sonnet | cloud sonnet
