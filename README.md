@@ -2,7 +2,7 @@
 
 On-device voice dictation for macOS 27. Hold **Option+D**, speak, and release: your words are typed wherever the text cursor is, in any app.
 
-- Uses Apple's on-device speech models (`SpeechAnalyzer` + `DictationTranscriber`), so audio never leaves your Mac
+- Uses Apple's on-device speech models (`SpeechAnalyzer` + `SpeechTranscriber`, or `DictationTranscriber` in Settings), so audio never leaves your Mac
 - Hold-to-talk with a bottom-center pill whose bars react to your voice
 - Inserts text into any app (paste with clipboard restore, falling back to the Accessibility API and typed keystrokes)
 
@@ -50,7 +50,7 @@ It quits Murmur, removes the login item, the app, its settings, your vocabulary 
 - **History:** every dictation is saved on your Mac in `~/Library/Application Support/Murmur/History.jsonl`, one JSON line each: time, app, what the recognizer heard, what was typed, and how long it took. The menu's **Recent Dictations** shows the last 10 (click to copy). Settings lets you turn it off, choose how long to keep it (default 30 days), show it in Finder or clear it. Cancelled dictations (Esc) aren't saved. Comparing `heard` with `text` is a quick way to find words for your vocabulary.
 - Murmur **opens at login** (turn it off in Settings, or in System Settings → General → Login Items).
 - **Microphone** in the menu: switch mics without opening Settings. Pick **System Default** to follow the input chosen in Control Center, System Settings or another app like TouchDeck.
-- **Settings…** in the menu: change the shortcut, pick the microphone (Automatic by default: a wired headset like EarPods when plugged in, otherwise the built-in mic; never AirPods, so they aren't switched into call mode), choose how text is inserted, turn sounds or the waveform off, and set how strongly the bars react.
+- **Settings…** in the menu: change the shortcut, pick the microphone (Automatic by default: a wired headset like EarPods when plugged in, otherwise the built-in mic; never AirPods, so they aren't switched into call mode), choose the recognizer (Transcription by default: it scored 85% of words right on the eval recordings against 80% for Dictation, which takes your vocabulary as hints but drops words at the edges), choose how text is inserted, turn sounds or the waveform off, and set how strongly the bars react.
 
 ## Weekly tune
 

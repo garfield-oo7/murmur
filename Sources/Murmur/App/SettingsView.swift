@@ -12,7 +12,7 @@ struct SettingsView: View {
     @AppStorage(FlowPill.Position.key) private var pillPosition = FlowPill.Position.bottom.rawValue
     @AppStorage(LevelMeter.sensitivityKey) private var sensitivity = 0.5
     @AppStorage(Microphone.defaultsKey) private var microphone = Microphone.automatic
-    @AppStorage(TranscriptionEngine.Kind.key) private var engine = TranscriptionEngine.Kind.dictation.rawValue
+    @AppStorage(TranscriptionEngine.Kind.key) private var engine = TranscriptionEngine.Kind.speech.rawValue
     @AppStorage(TextInserter.methodKey) private var insertionMethod = TextInserter.Method.paste.rawValue
     @AppStorage(DictationHistory.enabledKey) private var keepHistory = true
     @AppStorage(DictationHistory.retentionKey) private var historyDays = 30

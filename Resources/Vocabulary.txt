@@ -346,7 +346,7 @@ Vocabulary.txt | vocabulary.ESC
 Claude Sonnet | clots on it | clot on it | clot sonnet | cloud sonnet
 Sonnet | soneet | sonet
 Claude Opus | cloud opus | clot opus
-Claude Code | clot code | cloud code | clawed code | !plot code | !cloth code | !clot code
+Claude Code | clot code | !cloud code | clawed code | !plot code | !cloth code | !clot code
 Claude | clawed | clod
 Sol 6.1 | soul 6.1
 Sol | ?soul [opus council review] | Saul
@@ -429,3 +429,48 @@ GPU server | GPS server
 kubectl | !cube control | !cube cuddle | kube control
 Firehose | firhose
 Wispr Flow | whisphr flow
+
+# ======================================================================
+# Transcription engine mishearings (eval recordings and dictations, 2026-12-12)
+# SpeechTranscriber ignores recognition hints, so these fix its output afterwards.
+# Written from the tuning recordings and real dictations only, never the held-out ones.
+# ======================================================================
+GPT-6.3 Astra
+GPT-6.3
+GPT-6.2 Sol | UGPT 6.2 sold
+Fable 5.2 | fabled 5.2
+Astra | ?Astro [GPT build review Sol Fable Opus agent agents orchestrate] | Ostrand
+Sol | ?sold [Astra Fable Opus GLM Neon Gemini agents council] | ?Seoul [Astra Fable Opus GLM Neon agents council]
+Sol and Fable | sold in fable | sold and fable | !sold in Fable
+Gemini 4 Neon | !Gemini for neon | !Gemini for Neon | !Gemini four neon
+Gemini Neon | Gemina Neon
+Go plan | GoPlan | go plan [OpenCode login log]
+Vox thread | !box thread
+Vox skill | box scale [video animation animations explainer scene thread]
+upstream repo | upstream rep
+API | ABI [ElevenLabs key credits Claude voice]
+Merlion | Merlin [map bridge Duxton Singapore Marina Quay]
+Boat Quay | boat key [map bridge Duxton Singapore Marina Merlion]
+Pinnacle@Duxton | pinnacle at Duxton
+vocabulary | vocability
+dev box | !def box | Def box
+spectral pack | !spectral back
+hands-free | !hence free
+push-to-talk | push to talk [Sidekick hands-free mic]
+Sidekick
+ultracode | ultra code
+Fitbit Air | Fitbit air
+A*STAR | A Star [Singapore research agency lab government]
+weights | weeks [network model frozen deterministic]
+Gold Stake | gold steak [plays joker blind run stake Balatro]
+White Stake | white steak [plays joker blind run stake Balatro Gold]
+HTML | HDML
+HTML document | !HDMI document
+Claude artifact | !cloud artifact
+Claude artifacts | !cloud artifacts
+Vercel | Versal | versal | versa [deployment deploy Supabase]
+Supabase | super-based [deployment Vercel tables database] | super best [deployment Vercel tables database]
+Bevel | Bebel
+as many subagents | as Sabha
+roles | rules [engineer engineering applied fit job jobs]
+chat threads | chat threats

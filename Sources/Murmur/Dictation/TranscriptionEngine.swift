@@ -22,21 +22,23 @@ enum DictationError: LocalizedError {
 
 /// Recognizer setup shared by every session.
 enum TranscriptionEngine {
-    /// DictationTranscriber honors custom vocabulary (contextual strings);
-    /// SpeechTranscriber ignores it but punctuates long-form speech a little better.
+    /// SpeechTranscriber is the default: on the eval recordings (2026-12-12) it got 85.3% of
+    /// words right before vocabulary fixes against 80.1% for DictationTranscriber, which also
+    /// drops words at the edges. It ignores recognition hints, so vocabulary only fixes its
+    /// output afterwards; DictationTranscriber takes the hints.
     enum Kind: String, CaseIterable, Identifiable {
         case dictation, speech
         var id: String { rawValue }
         var title: String {
             switch self {
-            case .dictation: "Dictation (uses your vocabulary)"
-            case .speech: "Transcription (ignores vocabulary)"
+            case .dictation: "Dictation (takes vocabulary hints)"
+            case .speech: "Transcription (more accurate)"
             }
         }
 
         static let key = "recognitionEngine"
         static var current: Kind {
-            UserDefaults.standard.string(forKey: key).flatMap(Kind.init) ?? .dictation
+            UserDefaults.standard.string(forKey: key).flatMap(Kind.init) ?? .speech
         }
     }
 
