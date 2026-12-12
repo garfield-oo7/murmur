@@ -99,10 +99,12 @@ final class DictationController {
         self.session = session
         // The mic needs ~0.25 s to deliver audio; the sound and the bars coming alive
         // mean "go ahead and speak".
-        session.onLiveText = { [weak self, weak session] settled, pending in
-            guard let self, let session, self.session === session else { return }
-            self.pill.liveText(settled: settled, pending: pending)
-            if self.logsTranscripts { Self.log.notice("live: \(settled, privacy: .public) [\(pending, privacy: .public)]") }
+        if pill.isShowingLiveText || logsTranscripts {
+            session.onLiveText = { [weak self, weak session] settled, pending in
+                guard let self, let session, self.session === session else { return }
+                self.pill.liveText(settled: settled, pending: pending)
+                if self.logsTranscripts { Self.log.notice("live: \(settled, privacy: .public) [\(pending, privacy: .public)]") }
+            }
         }
         session.onMicLive = { [weak self, weak session] in
             guard let self, let session, self.session === session, self.state != .idle else { return }
@@ -180,7 +182,9 @@ final class DictationController {
             }
             if self.session === session { self.reset() }
             // Pick up vocabulary edits for next time (no-op if unchanged).
-            await self.recognizer.prepare(vocabulary: .load())
+            if TranscriptionEngine.Kind.current == .dictation {
+                await self.recognizer.prepare(vocabulary: .load())
+            }
         }
     }
 
@@ -248,6 +252,7 @@ final class DictationController {
             dictation: held \(ms(held), privacy: .public), source \(t.source, privacy: .public), \
             capture start \(ms(t.captureStart), privacy: .public), prepare \(ms(t.prepare), privacy: .public), \
             press→first audio \(t.pressToFirstAudio.map(ms) ?? "–", privacy: .public), \
+            press→first text \(t.pressToFirstLiveText.map(ms) ?? "–", privacy: .public), \
             audio \(t.audioSeconds, format: .fixed(precision: 2), privacy: .public)s in \(t.buffers, privacy: .public) buffers, \
             drain ended early \(t.drainEndedEarly, privacy: .public), \
             mic peak \(self.meter.peakDB, format: .fixed(precision: 1), privacy: .public) dBFS, \

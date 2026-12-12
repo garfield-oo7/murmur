@@ -136,37 +136,67 @@ enum CommandLineTool {
         let vocabulary = Vocabulary.load(userFile: options.userVocabulary)
         let kind = options.engine ?? TranscriptionEngine.Kind.current
         for file in options.files {
-            let module = TranscriptionEngine.makeModule(kind)
+            let preview: DictationTranscriber?
+            if options.realtime, kind == .speech, !TranscriptionEngine.usesFastResults {
+                let candidate = TranscriptionEngine.makeLivePreviewModule()
+                preview = await AssetInventory.status(forModules: [candidate]) == .installed ? candidate : nil
+            } else {
+                preview = nil
+            }
+            let module = TranscriptionEngine.makeModule(kind, liveResults: preview == nil && (options.realtime || kind == .dictation))
             let analyzer = try await TranscriptionEngine.makeAnalyzer(for: module, vocabulary: vocabulary)
             let clock = LatencyClock()
+            let measurePrimary = preview == nil
             let collector = Task {
                 var transcript = LiveTranscript()
                 for try await segment in TranscriptionEngine.results(of: module) {
-                    clock.saw(segment)
+                    if measurePrimary { clock.saw(segment) }
                     transcript.add(segment)
                 }
                 return transcript.text
             }
             if options.realtime {
-                let provider = try await AssetInputSequenceProvider.provider(from: AVURLAsset(url: URL(filePath: file)),
-                                                                             compatibleWith: [module])
-                let paced = AsyncStream<AnalyzerInput> { continuation in
-                    let box = Unchecked(value: provider)
-                    Task.detached(priority: .userInitiated) {
-                        clock.start()
-                        var fed = 0.0
+                let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module])
+                let previewAnalyzer = preview.map { TranscriptionEngine.makeLivePreviewAnalyzer(for: $0) }
+                try await analyzer.prepareToAnalyze(in: format)
+                if let previewAnalyzer { try await previewAnalyzer.prepareToAnalyze(in: format) }
+
+                let previewCollector = preview.map { previewModule in
+                    Task {
                         do {
-                            for try await input in box.value.analyzerInputs {
-                                fed += input.bufferDuration.seconds
-                                try await Task.sleep(until: clock.t0! + .seconds(fed), clock: .continuous)
-                                continuation.yield(input)
+                            for try await segment in TranscriptionEngine.results(of: previewModule) {
+                                clock.saw(segment)
                             }
                         } catch {}
-                        continuation.finish()
                     }
                 }
-                try await analyzer.start(inputSequence: paced)
+                let provider = try await AssetInputSequenceProvider.provider(from: AVURLAsset(url: URL(filePath: file)),
+                                                                             compatibleWith: [module])
+                let pipe = InputPipe()
+                let box = Unchecked(value: provider)
+                let feed = Task.detached(priority: .userInitiated) {
+                    clock.start()
+                    var fed = 0.0
+                    do {
+                        for try await input in box.value.analyzerInputs {
+                            fed += input.bufferDuration.seconds
+                            try await Task.sleep(until: clock.t0! + .seconds(fed), clock: .continuous)
+                            pipe.yield(input)
+                        }
+                    } catch {}
+                    pipe.finish()
+                }
+                try await analyzer.start(inputSequence: pipe.stream)
+                if let previewAnalyzer {
+                    try await previewAnalyzer.start(inputSequence: pipe.makeMirrorStream())
+                }
+                await feed.value
+                previewCollector?.cancel()
+                async let cancelPreview: Void = {
+                    if let previewAnalyzer { await previewAnalyzer.cancelAndFinishNow() }
+                }()
                 try await analyzer.finalizeAndFinishThroughEndOfInput()
+                await cancelPreview
             } else {
                 try await analyzer.start(inputAudioFile: AVAudioFile(forReading: URL(filePath: file)), finishAfterFile: true)
             }

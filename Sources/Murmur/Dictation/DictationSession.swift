@@ -10,6 +10,7 @@ final class DictationSession {
         var prepare: Duration = .zero
         var captureStart: Duration = .zero
         var pressToFirstAudio: Duration?
+        var pressToFirstLiveText: Duration?
         var releaseToText: Duration = .zero
         var audioSeconds = 0.0
         var buffers = 0
@@ -21,13 +22,16 @@ final class DictationSession {
 
     private(set) var timings = Timings()
     private let pressedAt: ContinuousClock.Instant
-    private let module = TranscriptionEngine.makeModule()
+    private let engineKind = TranscriptionEngine.Kind.current
+    private var module = TranscriptionEngine.makeModule()
     private let vocabulary = Vocabulary.load()
     private let recognizer: PersistentRecognizer?
     private var run: PersistentRecognizer.Run?
     private var analyzer: SpeechAnalyzer?
+    private var previewAnalyzer: SpeechAnalyzer?
     private var source: (any AudioSource)?
     private var collector: Task<String, any Error>?
+    private var previewCollector: Task<Void, Never>?
     /// Settled text after vocabulary fixes, cached: it only changes when a segment settles.
     private var displayedSettled = (raw: "", fixed: "")
 
@@ -55,7 +59,14 @@ final class DictationSession {
         if settled != displayedSettled.raw {
             displayedSettled = (settled, vocabulary.canonicalize(settled))
         }
-        onLiveText(displayedSettled.fixed, vocabulary.canonicalize(transcript.unsettled))
+        let fixedSettled = displayedSettled.fixed
+        let fixedPending = vocabulary.canonicalize(transcript.unsettled)
+        if timings.pressToFirstLiveText == nil,
+           !fixedSettled.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+           !fixedPending.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            timings.pressToFirstLiveText = ContinuousClock.now - pressedAt
+        }
+        onLiveText(fixedSettled, fixedPending)
     }
 
     func start() async throws {
@@ -63,10 +74,15 @@ final class DictationSession {
             throw DictationError.modelNotInstalled
         }
 
+        if engineKind == .speech {
+            try await startSpeechSession()
+            return
+        }
+
         // Mic first: it's the slow part, and buffers queue in the pipe until the
         // analyzer is ready.
         let t = ContinuousClock.now
-        let source = try await startCapture()
+        let source = try await startCapture(for: module)
         self.source = source
         timings.captureStart = ContinuousClock.now - t
         timings.source = source.name
@@ -81,6 +97,108 @@ final class DictationSession {
             return
         }
         try await startFreshAnalyzer(input: source.pipe.stream)
+    }
+
+    /// Runs `SpeechTranscriber` in its own fresh analyzer (full accuracy, never reused across
+    /// dictations) alongside a lightweight `DictationTranscriber` for smooth word-by-word live
+    /// captions. Preparing both overlaps with microphone warmup.
+    private func startSpeechSession() async throws {
+        let preview: DictationTranscriber?
+        if !TranscriptionEngine.usesFastResults, onLiveText != nil {
+            let candidate = TranscriptionEngine.makeLivePreviewModule()
+            preview = await AssetInventory.status(forModules: [candidate]) == .installed ? candidate : nil
+        } else {
+            preview = nil
+        }
+
+        let module = TranscriptionEngine.makeModule(.speech, liveResults: preview == nil && onLiveText != nil)
+        self.module = module
+
+        let captureStart = ContinuousClock.now
+        async let captured = startCapture(for: module)
+        async let prepared = prepareSpeechAnalyzers(module: module, preview: preview)
+
+        let source: any AudioSource
+        do {
+            source = try await captured
+        } catch {
+            if let (main, live, _) = try? await prepared {
+                await main.cancelAndFinishNow()
+                await live?.cancelAndFinishNow()
+            }
+            throw error
+        }
+        self.source = source
+        timings.captureStart = ContinuousClock.now - captureStart
+        timings.source = source.name
+
+        let (analyzer, previewAnalyzer, prepareDuration): (SpeechAnalyzer, SpeechAnalyzer?, Duration)
+        do {
+            (analyzer, previewAnalyzer, prepareDuration) = try await prepared
+        } catch {
+            await source.stop()
+            throw error
+        }
+        self.analyzer = analyzer
+        self.previewAnalyzer = previewAnalyzer
+        timings.prepare = prepareDuration
+
+        // Collect results before starting so nothing early is missed.
+        let publishPrimary = preview == nil
+        collector = Task { [weak self] in
+            var transcript = LiveTranscript()
+            for try await segment in TranscriptionEngine.results(of: module) {
+                transcript.add(segment)
+                if publishPrimary { self?.publish(transcript) }
+            }
+            return transcript.text
+        }
+        if let preview, let previewAnalyzer {
+            previewCollector = Task { [weak self] in
+                var transcript = LiveTranscript()
+                do {
+                    for try await segment in TranscriptionEngine.results(of: preview) {
+                        transcript.add(segment)
+                        self?.publish(transcript)
+                    }
+                } catch {}
+            }
+            try await analyzer.start(inputSequence: source.pipe.stream)
+            do {
+                try await previewAnalyzer.start(inputSequence: source.pipe.makeMirrorStream())
+            } catch {
+                previewCollector?.cancel()
+                previewCollector = nil
+                self.previewAnalyzer = nil
+                await previewAnalyzer.cancelAndFinishNow()
+            }
+        } else {
+            try await analyzer.start(inputSequence: source.pipe.stream)
+        }
+    }
+
+    private func prepareSpeechAnalyzers(
+        module: any SpeechModule,
+        preview: DictationTranscriber?
+    ) async throws -> (SpeechAnalyzer, SpeechAnalyzer?, Duration) {
+        let analyzer = try await TranscriptionEngine.makeAnalyzer(for: module, vocabulary: vocabulary)
+        let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module])
+        let previewAnalyzer = preview.map { TranscriptionEngine.makeLivePreviewAnalyzer(for: $0) }
+        let t = ContinuousClock.now
+        async let mainPrep: Void = analyzer.prepareToAnalyze(in: format)
+        async let previewPrep: SpeechAnalyzer? = {
+            guard let previewAnalyzer else { return nil }
+            do {
+                try await previewAnalyzer.prepareToAnalyze(in: format)
+                return previewAnalyzer
+            } catch {
+                await previewAnalyzer.cancelAndFinishNow()
+                return nil
+            }
+        }()
+        try await mainPrep
+        let readyPreview = await previewPrep
+        return (analyzer, readyPreview, ContinuousClock.now - t)
     }
 
     private func startFreshAnalyzer(input: some AsyncSequence<AnalyzerInput, Never> & Sendable) async throws {
@@ -110,6 +228,15 @@ final class DictationSession {
     func finish() async throws -> String {
         let released = ContinuousClock.now
         await source?.stop()
+        // Live preview is done once the key is released; cancel it off the critical path
+        // so release-to-text waits only on the primary recognizer.
+        let preview = previewAnalyzer
+        previewAnalyzer = nil
+        previewCollector?.cancel()
+        previewCollector = nil
+        if let preview {
+            Task { await preview.cancelAndFinishNow() }
+        }
         var raw: String
         if let run, let recognizer {
             do {
@@ -138,12 +265,16 @@ final class DictationSession {
     func cancel() async {
         await source?.stop()
         if let run, let recognizer { await recognizer.cancel(run) }
+        await previewAnalyzer?.cancelAndFinishNow()
+        previewAnalyzer = nil
+        previewCollector?.cancel()
+        previewCollector = nil
         await analyzer?.cancelAndFinishNow()
         collector?.cancel()
         recordStats()
     }
 
-    private func startCapture() async throws -> any AudioSource {
+    private func startCapture(for module: any SpeechModule) async throws -> any AudioSource {
         if let testAudio {
             let file = FileSource(module: module, url: testAudio)
             try await begin(file)

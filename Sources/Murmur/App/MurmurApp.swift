@@ -73,7 +73,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             await model.speechModel.refresh()
             if model.speechModel.state == .needsDownload { await model.speechModel.install() }
             // Prepare the shared analyzer while fresh sessions can already serve dictations.
-            await model.dictation.recognizer.prepare(vocabulary: .load())
+            if TranscriptionEngine.Kind.current == .dictation {
+                await model.dictation.recognizer.prepare(vocabulary: .load())
+            }
         }
         runSelfTestIfRequested()
     }

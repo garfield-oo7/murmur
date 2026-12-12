@@ -49,6 +49,9 @@ final class FlowPill {
         UserDefaults.standard.object(forKey: Self.liveTextKey) as? Bool ?? true
     }
 
+    /// Whether the pill is configured to display live text while dictating.
+    var isShowingLiveText: Bool { isEnabled && showsLiveText }
+
     // MARK: Events from the dictation controller
 
     func listening() {

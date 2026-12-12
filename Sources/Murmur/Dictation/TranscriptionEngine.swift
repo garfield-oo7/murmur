@@ -46,6 +46,10 @@ enum TranscriptionEngine {
     static let options = SpeechAnalyzer.Options(priority: .userInitiated, modelRetention: .processLifetime)
     private static let log = Logger(subsystem: "io.github.garfield-oo7.Murmur", category: "engine")
 
+    static var usesFastResults: Bool {
+        ProcessInfo.processInfo.environment["MURMUR_FAST_RESULTS"] == "1"
+    }
+
     static func makeAnalyzer(for module: any SpeechModule, vocabulary: Vocabulary) async throws -> SpeechAnalyzer {
         let analyzer = SpeechAnalyzer(modules: [module], options: options)
         if module is DictationTranscriber {
@@ -56,19 +60,35 @@ enum TranscriptionEngine {
         return analyzer
     }
 
-    /// Reports guesses as you speak (volatile results) as well as settled text. The
-    /// guesses cost the speech service about 4% of one core while you talk.
-    static func makeModule(_ kind: Kind = .current) -> any SpeechModule {
+    /// Separate analyzer for the live-caption preview module (no contextual strings, so
+    /// `prepareToAnalyze` stays under ~10 ms and `SpeechTranscriber` runs untouched).
+    static func makeLivePreviewAnalyzer(for module: DictationTranscriber) -> SpeechAnalyzer {
+        SpeechAnalyzer(modules: [module], options: options)
+    }
+
+    /// Reports guesses as you speak (volatile results) as well as settled text. When live
+    /// captions come from the preview module (or are disabled), `liveResults: false` skips
+    /// unused volatile decoding on `SpeechTranscriber` without changing its final output.
+    static func makeModule(_ kind: Kind = .current, liveResults: Bool = true) -> any SpeechModule {
         switch kind {
         case .dictation:
-            DictationTranscriber(locale: locale, contentHints: [], transcriptionOptions: [.punctuation],
-                                 reportingOptions: [.volatileResults], attributeOptions: [])
+            return DictationTranscriber(locale: locale, contentHints: [], transcriptionOptions: [.punctuation],
+                                        reportingOptions: liveResults ? [.volatileResults] : [], attributeOptions: [])
         case .speech:
-            SpeechTranscriber(locale: locale, transcriptionOptions: [],
-                              reportingOptions: ProcessInfo.processInfo.environment["MURMUR_FAST_RESULTS"] == "1"
-                                  ? [.volatileResults, .fastResults] : [.volatileResults],
-                              attributeOptions: [])
+            let reporting: Set<SpeechTranscriber.ReportingOption> = usesFastResults
+                ? [.volatileResults, .fastResults]
+                : (liveResults ? [.volatileResults] : [])
+            return SpeechTranscriber(locale: locale, transcriptionOptions: [],
+                                     reportingOptions: reporting, attributeOptions: [])
         }
+    }
+
+    /// Streaming caption module run in parallel with `SpeechTranscriber`: `DictationTranscriber`
+    /// emits words every ~240 ms (and settles sentences during pauses), whereas `SpeechTranscriber`
+    /// buffers ~4 s chunks (and `.fastResults` still waits ~2 s while hurting accuracy).
+    static func makeLivePreviewModule() -> DictationTranscriber {
+        DictationTranscriber(locale: locale, contentHints: [], transcriptionOptions: [.punctuation],
+                             reportingOptions: [.volatileResults, .frequentFinalization], attributeOptions: [])
     }
 
     /// Every result of either transcriber. A result counts as settled when the

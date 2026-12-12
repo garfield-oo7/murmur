@@ -24,9 +24,15 @@ nonisolated final class InputPipe: Sendable {
         var inputs: [AnalyzerInput] = []
     }
 
+    private struct PipeState {
+        var stats = Stats()
+        var mirrors: [AsyncStream<AnalyzerInput>.Continuation] = []
+        var finished = false
+    }
+
     let stream: AsyncStream<AnalyzerInput>
     private let continuation: AsyncStream<AnalyzerInput>.Continuation
-    private let state = Mutex(Stats())
+    private let state = Mutex(PipeState())
     private let firstBufferHandler = Mutex<(@Sendable () -> Void)?>(nil)
 
     /// Called once, from the capture thread, when the first audio arrives.
@@ -38,23 +44,48 @@ nonisolated final class InputPipe: Sendable {
         (stream, continuation) = AsyncStream.makeStream(of: AnalyzerInput.self, bufferingPolicy: .unbounded)
     }
 
+    /// A second stream that receives every buffer in order (including any already captured)
+    /// so a live-caption recognizer can run alongside the primary one.
+    func makeMirrorStream() -> AsyncStream<AnalyzerInput> {
+        let (mirror, cont) = AsyncStream.makeStream(of: AnalyzerInput.self, bufferingPolicy: .unbounded)
+        state.withLock {
+            for input in $0.stats.inputs { cont.yield(input) }
+            if $0.finished {
+                cont.finish()
+            } else {
+                $0.mirrors.append(cont)
+            }
+        }
+        return mirror
+    }
+
     func yield(_ input: AnalyzerInput) {
         let isFirst = state.withLock {
-            $0.buffers += 1
-            $0.seconds += input.bufferDuration.seconds
-            $0.inputs.append(input)
-            guard $0.firstAt == nil else { return false }
-            $0.firstAt = .now
-            $0.firstStartTime = input.bufferStartTime
+            $0.stats.buffers += 1
+            $0.stats.seconds += input.bufferDuration.seconds
+            $0.stats.inputs.append(input)
+            for mirror in $0.mirrors { mirror.yield(input) }
+            guard $0.stats.firstAt == nil else { return false }
+            $0.stats.firstAt = .now
+            $0.stats.firstStartTime = input.bufferStartTime
             return true
         }
         continuation.yield(input)
         if isFirst, let handler = firstBufferHandler.withLock({ $0.take() }) { handler() }
     }
 
-    func markUpstreamEnded() { state.withLock { $0.upstreamEnded = true } }
-    func finish() { continuation.finish() }
-    var stats: Stats { state.withLock { $0 } }
+    func markUpstreamEnded() { state.withLock { $0.stats.upstreamEnded = true } }
+    func finish() {
+        continuation.finish()
+        let list = state.withLock {
+            $0.finished = true
+            let current = $0.mirrors
+            $0.mirrors.removeAll()
+            return current
+        }
+        for mirror in list { mirror.finish() }
+    }
+    var stats: Stats { state.withLock { $0.stats } }
 }
 
 nonisolated protocol AudioSource: AnyObject, Sendable {

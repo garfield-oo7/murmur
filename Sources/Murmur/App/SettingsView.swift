@@ -52,6 +52,11 @@ struct SettingsView: View {
             Picker("Recognition", selection: $engine) {
                 ForEach(TranscriptionEngine.Kind.allCases) { Text($0.title).tag($0.rawValue) }
             }
+            .onChange(of: engine) {
+                if TranscriptionEngine.Kind.current == .dictation {
+                    Task { await model.dictation.recognizer.prepare(vocabulary: .load()) }
+                }
+            }
             LabeledContent("Vocabulary") {
                 Button("Edit My Vocabulary…") {
                     if let url = try? Vocabulary.ensureUserFile() { NSWorkspace.shared.open(url) }
