@@ -50,7 +50,9 @@ It quits Murmur, removes the login item, the app, its settings, your vocabulary 
 - **History:** every dictation is saved on your Mac in `~/Library/Application Support/Murmur/History.jsonl`, one JSON line each: time, app, what the recognizer heard, what was typed, and how long it took. The menu's **Recent Dictations** shows the last 10 (click to copy). Settings lets you turn it off, choose how long to keep it (default 30 days), show it in Finder or clear it. Cancelled dictations (Esc) aren't saved. Comparing `heard` with `text` is a quick way to find words for your vocabulary.
 - Murmur **opens at login** (turn it off in Settings, or in System Settings → General → Login Items).
 - **Microphone** in the menu: switch mics without opening Settings. Pick **System Default** to follow the input chosen in Control Center, System Settings or another app like TouchDeck.
-- **Settings…** in the menu: change the shortcut, pick the microphone (Automatic by default: a wired headset like EarPods when plugged in, otherwise the built-in mic; never AirPods, so they aren't switched into call mode), choose the recognizer (Transcription by default: it scored 85% of words right on the eval recordings against 80% for Dictation, which takes your vocabulary as hints but drops words at the edges), or **English + Hinglish**: Apple's English and multilingual Indian models both listen, and for each stretch of speech the words with the higher confidence win, so a sentence can switch between English and Hinglish (Hindi comes out in Latin script), choose how text is inserted, turn sounds or the waveform off, and set how strongly the bars react.
+- **Settings…** lets you change the shortcut, microphone, recognition, text insertion, sounds, and waveform. Automatic microphone selection prefers a wired headset, then the built-in mic. It skips AirPods so they stay out of call mode.
+- Under **Recognition**, choose **Transcription** (default), **Dictation** for vocabulary hints, or **English + Hinglish** for English, Hindi, and mixed speech. Murmur uses nearby words to choose between the two recognizers and writes Hindi in Latin script. Live captions still use the English recognizer.
+- With **English + Hinglish**, turn on **Type Hindi as English** to translate detected Hindi on this Mac before vocabulary fixes. It starts off. If the Hindi or English translation pack is missing or translation fails, Murmur keeps the original words. History keeps the original transcript and the text you typed.
 
 ## Weekly tune
 
@@ -117,6 +119,9 @@ scripts/install.sh --debug     # run the real app (permissions need the signed b
 # What would Murmur type for this audio? Uses the same recognizer and vocabulary.
 say -o /tmp/sample.wav --data-format=LEI16@16000 "open tilde slash dot claude"
 ~/Applications/Murmur.app/Contents/MacOS/Murmur --transcribe /tmp/sample.wav
+# Use both recognizers. Add --translate for on-device Hindi to English translation.
+~/Applications/Murmur.app/Contents/MacOS/Murmur --transcribe --engine hinglish --translate --json /tmp/sample.wav
+# --translate selects hinglish if you omit --engine. JSON includes translationMs only when translation succeeded.
 # Compare the same recording with --engine dictation or --engine transcription.
 # The JSON engine name for transcription is "speech". The override lasts for one invocation.
 # --json prints {"file", "heard", "text", "engine"} per file; --user-vocabulary FILE replaces your vocabulary file

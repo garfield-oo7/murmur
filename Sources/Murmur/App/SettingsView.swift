@@ -13,6 +13,7 @@ struct SettingsView: View {
     @AppStorage(LevelMeter.sensitivityKey) private var sensitivity = 0.5
     @AppStorage(Microphone.defaultsKey) private var microphone = Microphone.automatic
     @AppStorage(TranscriptionEngine.Kind.key) private var engine = TranscriptionEngine.Kind.speech.rawValue
+    @AppStorage(HindiTranslation.key) private var translateHindi = false
     @AppStorage(TextInserter.methodKey) private var insertionMethod = TextInserter.Method.paste.rawValue
     @AppStorage(DictationHistory.enabledKey) private var keepHistory = true
     @AppStorage(DictationHistory.retentionKey) private var historyDays = 30
@@ -56,6 +57,10 @@ struct SettingsView: View {
                 if TranscriptionEngine.Kind.current == .dictation {
                     Task { await model.dictation.recognizer.prepare(vocabulary: .load()) }
                 }
+            }
+            if engine == TranscriptionEngine.Kind.mixed.rawValue {
+                Toggle("Type Hindi as English", isOn: $translateHindi)
+                    .help("If the Hindi or English translation pack is missing, Murmur types the original words.")
             }
             LabeledContent("Vocabulary") {
                 Button("Edit My Vocabulary…") {

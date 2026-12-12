@@ -16,12 +16,17 @@ public struct RecognizedWord: Sendable, Equatable {
     }
 }
 
-public enum WordFusion {
-    public struct Result: Sendable {
-        public let text: String
-        public let containsHindi: Bool
-    }
+public struct Recognition: Sendable {
+    public let text: String
+    public let containsHindi: Bool
 
+    public init(_ text: String, containsHindi: Bool = false) {
+        self.text = text
+        self.containsHindi = containsHindi
+    }
+}
+
+public enum WordFusion {
     private struct Stretch {
         var english: [RecognizedWord] = []
         var hinglish: [RecognizedWord] = []
@@ -56,11 +61,11 @@ public enum WordFusion {
 
     /// Best path through overlapping stretches of speech. The penalty calibrates mul-IN
     /// against en-US. Switching costs 0.4 so a small local advantage cannot split a phrase.
-    public static func fuse(_ english: [RecognizedWord], _ hinglish: [RecognizedWord], penalty: Double = 0.08) -> Result {
+    public static func fuse(_ english: [RecognizedWord], _ hinglish: [RecognizedWord], penalty: Double = 0.08) -> Recognition {
         if english.isEmpty || hinglish.isEmpty {
             let text = (english + hinglish).map { $0.text.trimmingCharacters(in: .whitespaces) }
                 .filter { !$0.isEmpty }.joined(separator: " ")
-            return Result(text: text, containsHindi: !text.isEmpty && english.isEmpty)
+            return Recognition(text, containsHindi: !text.isEmpty && english.isEmpty)
         }
 
         let all = (english.map { ($0, false) } + hinglish.map { ($0, true) }).sorted { $0.0.start < $1.0.start }
@@ -110,7 +115,7 @@ public enum WordFusion {
         }
         // On the evaluation clips mul-IN won at most 20% of English words and
         // at least 30% of words in the synthetic Hindi and mixed sentences.
-        return Result(text: chosen.reversed().joined(separator: " "),
-                      containsHindi: !chosen.isEmpty && hinglishCount * 4 >= chosen.count)
+        return Recognition(chosen.reversed().joined(separator: " "),
+                           containsHindi: !chosen.isEmpty && hinglishCount * 4 >= chosen.count)
     }
 }
