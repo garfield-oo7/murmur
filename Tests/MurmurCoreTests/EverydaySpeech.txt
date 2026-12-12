@@ -1,0 +1,424 @@
+# Ordinary speech no bundled vocabulary rule may change: everyday video-call sentences, and
+# sentences that use each mishearing in its plain meaning. Written by Claude Opus 5.5 on 2026-12-12.
+Hey, can you hear me okay, or am I breaking up again?
+Mom, you're on mute, you have to click the little microphone button.
+Oh my gosh, the baby has gotten so big since last time!
+How was your weekend, did you end up going to that party?
+I can only see the top of your head right now.
+Wait, is that a new haircut, because it really suits you.
+So anyway, I was telling Jess about the whole thing with the landlord and she just could not believe it.
+Can you turn the camera around so I can see the dog?
+Grandpa, hold the phone a little further away from your face.
+We should really do this more often, like every Sunday or something.
+Did you get the photos I sent you in the group chat?
+Sorry, my internet is being really weird today.
+Tell Aunt Linda I said hi and that I'll call her next week.
+I miss you guys so much, it feels like forever.
+Okay, so who's hosting Thanksgiving this year, because it's definitely not me again.
+Hang on, someone's at the door, give me two seconds.
+Is it snowing there yet?
+You froze for a second, what did you say after the part about the wedding?
+Honestly, I've just been so tired lately that I haven't done much of anything.
+Did Sam ever text you back about Saturday?
+Can everyone just stop talking at once so I can actually hear someone?
+I think your echo is coming from having two devices in the same room.
+Happy birthday, now blow out the candles so we can all see!
+Oh no, the cat just walked across my keyboard.
+What time is it over there right now?
+Let me grab a coffee and then I'm all yours.
+Wait, since when are you moving to Denver?
+I swear the kids have been fighting nonstop since school let out.
+Is Dad there, can you put him on for a minute?
+Okay I have to go, but love you, talk soon.
+So I was thinking we could fly into Lisbon and then take the train down to the coast.
+Has anyone actually booked the Airbnb yet?
+How much are flights looking for the second week of June?
+I really don't want a red-eye again after last time.
+Can you share your screen and show us the hotel options?
+Let's just split the rental car four ways.
+Do we need visas for Vietnam, or can we just get them on arrival?
+I'm fine with hiking, just not anything that starts at five in the morning.
+Okay, so day one we land, check in, and then just chill by the pool.
+Does anyone know if the beach there is good for swimming or is it all rocks?
+Make sure your passport doesn't expire within six months of the trip.
+Should we do carry-on only to save money on bags?
+My cousin went to Japan last spring and said the cherry blossoms were unreal.
+I found a cabin near the lake that sleeps eight and it's actually pretty cheap.
+What's the plan if it rains the whole weekend?
+Somebody needs to be in charge of the itinerary, and it's not going to be me.
+We could drive up Friday after work and beat the traffic.
+Are we doing a road trip or are we flying, because I need to know for my time off request.
+Please put all the confirmation numbers in the shared doc.
+I heard the ferry fills up fast, so we should book that early.
+Do you think two days in Rome is enough, or is that rushing it?
+Bring a jacket, it gets really cold up there at night.
+Honestly I just want somewhere warm with good food and no schedule.
+Can we not do another trip where we spend half the time in the car?
+What's the cancellation policy on that place?
+I'll send everyone a Venmo request once I know the final total.
+My flight gets in at nine, so can someone pick me up from the airport?
+Let's vote, mountains or beach, go.
+Is the hostel close to the old town, or would we need a taxi every day?
+I already downloaded the offline maps so we don't need data over there.
+What did you have for dinner, because that looks amazing.
+I finally tried making sourdough and it came out like a brick.
+Have you been to that new ramen place on Fifth Street yet?
+Okay, so you just brown the onions first, then add the garlic, and don't let it burn.
+I'm trying to eat less sugar but it's honestly really hard.
+Can you send me that lasagna recipe, the one from Christmas?
+We ordered pizza again because nobody had the energy to cook.
+Is it weird that I put hot sauce on basically everything?
+Let me show you, I'm making tacos right now, hold on.
+The secret is a little bit of butter at the very end.
+Do you guys want to do a potluck when everyone's back in town?
+I've been meal prepping on Sundays and it saves me so much time during the week.
+Wait, you seriously don't like cilantro?
+My mom's curry is still the best thing I've ever eaten, no contest.
+How long do you leave the chicken in the oven?
+That bakery near your place has the best croissants, you have to go.
+I'm trying to go vegetarian a few days a week.
+Should I bring wine or dessert on Saturday?
+We went to this steakhouse for our anniversary and it was way overpriced.
+Sorry, can you hear the blender, I'm making a smoothie.
+What's a good easy dinner that the kids will actually eat?
+I burned the rice again, I don't know how I keep doing that.
+Is the farmer's market still open on Saturdays this time of year?
+You have to try the dumplings at that place, they're unbelievable.
+Remind me to defrost the salmon before I go to bed.
+I think I'm lactose intolerant now, which is tragic because I love cheese.
+Okay so the brunch place has a two hour wait, do we still want to go?
+Taste it before you add more salt.
+My grandmother never measured anything, she just knew.
+I'm so hungry I can't even think, can we wrap this up?
+Did you watch the game last night?
+That last minute goal was absolutely insane.
+I can't believe they traded him, he was the best player on the team.
+The ref was terrible the entire second half, honestly.
+I signed up for a half marathon in April, so wish me luck.
+Are you still playing in that Tuesday night soccer league?
+We lost again, that's like five in a row now.
+My knee has been bugging me ever since I started running again.
+Who do you have winning the championship this year?
+I've been going to the gym three times a week and I'm already feeling better.
+Did you see the highlights from the tennis final?
+My son's basketball team made it to the playoffs, so we're driving up for the game Saturday.
+Okay, I'm not saying they're going to win, but they've looked really good lately.
+How was the climbing gym, did you make it to the top?
+I tried yoga for the first time and I could barely touch my toes.
+Fantasy football has ruined my Sundays, I'm so stressed about my lineup.
+Are we still on for golf next weekend?
+The coach needs to be fired, that's all I'm going to say.
+I can't watch it live, so please nobody text me the score.
+She swam the whole lake, like three miles, can you imagine?
+We should get tickets for a home game before the season ends.
+I pulled a muscle doing deadlifts, which is kind of embarrassing.
+Cricket matches go on forever, but I still love watching them.
+Did you hear they're building a new stadium downtown?
+Let's go for a bike ride when the weather gets nicer.
+Have you heard the new album yet?
+I got tickets to the concert in August and I'm so excited.
+Can you send me that playlist from the road trip?
+I've been learning guitar on YouTube, and my fingers are killing me.
+The opener was honestly better than the main act.
+What kind of music are you into these days?
+Hold on, let me play you this song, I think you'll like it.
+My daughter has her piano recital next Friday, can you join on video?
+I can't stop listening to that song, it's been stuck in my head all week.
+The sound quality is going to be bad over the call, but just listen.
+Do you remember when we used to go see live music every weekend?
+I'm thinking about getting back into singing, maybe joining a choir.
+The festival lineup came out, and it's kind of disappointing this year.
+Jazz is one of those things I didn't get until I was older.
+Who was that band you told me about, the one from Ireland?
+We danced until like two in the morning, and my feet still hurt.
+He plays drums in a band now, which my neighbors are not thrilled about.
+Can you mute yourself, I think your music is coming through.
+Tickets sold out in like four minutes, it was ridiculous.
+That song always reminds me of summer at the lake house.
+How's school going, are your classes any good this semester?
+I have three exams next week and I haven't started studying.
+Can you help me with this math problem, I'm totally stuck.
+Okay, so the essay is due Friday, and I've written maybe one paragraph.
+Did you get your acceptance letter yet?
+The parent teacher conference is Thursday at four, can you make it?
+My professor talks so fast that I can't take notes.
+Let's split the project, you take the research and I'll do the slides.
+Is the group meeting still at seven, or did we move it?
+I'm thinking about switching my major to nursing.
+How did the chemistry test go?
+Share your screen so I can see the assignment instructions.
+He got student of the month, and we're so proud of him.
+The tuition went up again, which is just great.
+Can you explain what the teacher meant by primary sources?
+I'm so behind on reading, I have like four chapters to catch up on.
+Graduation is in May, so save the date, everyone.
+Do you have the notes from Monday's lecture?
+I really need to find a study group for organic chemistry.
+We have to pick a topic for the science fair by next week.
+She wants to apply to schools out of state, which I'm a little nervous about.
+The online classes are fine, but I really miss seeing people in person.
+Remind me, is spring break the second or third week of March?
+Okay, walk me through how you got that answer, step by step.
+I passed, I actually passed the bar exam!
+How are you feeling, is the cough any better?
+I have a doctor's appointment tomorrow morning, so I can't do nine.
+I've been sleeping terribly, like four hours a night.
+Did they say what the test results were?
+Make sure you drink plenty of water and get some rest.
+My back has been killing me since I started working from home.
+I finally booked a dentist appointment after putting it off for two years.
+Is Grandma doing okay after the surgery?
+I think I'm coming down with something, my throat is really scratchy.
+The physical therapist gave me a bunch of stretches to do every day.
+Have you gotten your flu shot yet this year?
+I've been trying to walk ten thousand steps a day, but it's hard with this weather.
+Honestly, therapy has helped me a lot more than I expected.
+Did the allergy medicine help at all?
+Take it with food, otherwise it'll upset your stomach.
+She's been really stressed and I'm a little worried about her.
+I'm cutting back on caffeine, so I'm a little cranky, sorry.
+How long are you supposed to wait before you can go back to work?
+I had to go to urgent care last night, but it was nothing serious.
+You should really get that mole checked out.
+My blood pressure was a little high, so the doctor wants me to monitor it.
+Are you still doing the intermittent fasting thing?
+I hurt my ankle on the stairs and now I'm stuck on the couch.
+Call me when you get home from the hospital, okay?
+The waiting room was packed, I was there for almost three hours.
+I just bought a new couch and it's way bigger than I expected.
+Do you think I should get the blue one or the gray one?
+Everything is on sale this weekend, so I'm going to stock up.
+Can you check if they have it in a medium?
+I returned the shoes because they gave me blisters after one day.
+Hold it up to the camera so I can see the color.
+My package said delivered, but it's definitely not on my porch.
+Is it worth paying extra for the warranty?
+I'm trying not to buy anything new this month, it's like a challenge.
+We need a new washing machine, ours finally died.
+Where did you get that sweater, I love it.
+Prices at the grocery store are getting out of hand.
+Okay, so I found the same laptop for a hundred dollars cheaper on another site.
+Don't forget to use the coupon code before you check out.
+I went in for milk and came out with forty dollars of stuff.
+Should I just order it online, or go to the store and look at it in person?
+The line at the mall was ridiculous, I almost turned around.
+I need a gift for my sister's birthday, any ideas?
+Do they do free returns, or do you have to pay shipping?
+We finally picked out a car, it's used but in really good shape.
+I'm trying to stick to a budget, but it's really not going well.
+Did you ever figure out your taxes?
+Rent went up again, so I might need to find a roommate.
+How much do you think we should each put in for the gift?
+I finally paid off my credit card and it feels amazing.
+Have you started putting money into a retirement account yet?
+Can you send me the money for dinner when you get a chance?
+Interest rates are so high that buying a house feels impossible right now.
+I set up automatic transfers to savings so I don't even think about it.
+Is it smarter to pay off the loan early or invest the extra money?
+We're saving up for a down payment, so no big vacations this year.
+My paycheck was short this month and I have no idea why.
+Honestly, money has been tight, so I'm going to skip the trip.
+Do you use one of those budgeting apps, or just a spreadsheet?
+I got a small raise, which is nice, but it barely covers inflation.
+Let's just split the bill evenly instead of doing it item by item.
+How much does daycare cost where you are?
+I'm thinking about opening a high yield savings account.
+Don't lend him money again, you know he never pays it back.
+The car repair is going to be like twelve hundred dollars, which I really didn't need.
+Okay, let's get started, I know everyone has a hard stop at eleven.
+Can you pull up the third quarter numbers so everyone can see them?
+Revenue is up four percent quarter over quarter, but margins came in a bit lighter than we expected.
+We need to close the books by the fifth, so please get your accruals in by Wednesday.
+Who owns the variance analysis on the marketing spend?
+I think the forecast is too aggressive given what we're seeing in the pipeline.
+Let's take that offline, I don't want to eat up the whole meeting on it.
+Can you walk us through the assumptions in the cash flow model?
+The auditors are coming in next month, so make sure all the documentation is clean.
+Our operating expenses are trending about two hundred thousand over budget.
+I'll send the updated deck after the call, so please review it before Friday.
+What's the impact on EBITDA if we push the launch to next quarter?
+We should flag the foreign exchange exposure to the CFO before the board meeting.
+Sorry, I was on mute, I said I agree with Priya's point about the reserves.
+Can everyone make sure their expense reports are submitted by end of day?
+The client wants a revised proposal with lower fees, so we need to look at our pricing.
+Let me share my screen, you should be seeing the reconciliation spreadsheet now.
+Are we confident the budget numbers are final, or is there another round of cuts coming?
+I need sign off from legal before we can wire the funds.
+Let's reconvene Thursday once we have the final numbers from accounting.
+Morning everyone, let's go through the patient census quickly before rounds.
+We're short two nurses on the night shift again this weekend.
+Can someone confirm whether the new charting system goes live on Monday?
+The patient in room twelve needs a follow up with cardiology before discharge.
+Please remember to document everything in the chart, even the small stuff.
+Our readmission rates went down last quarter, which is great news.
+Has pharmacy gotten back to us about the medication shortage?
+I'd like to discuss the scheduling issues in the outpatient clinic.
+Let's make sure the infection control training is completed by the end of the month.
+The wait times in the emergency department are way too long right now.
+Can you send me the updated protocol for sepsis screening?
+We had a family complaint about communication, so let's talk about how we update families.
+Doctor Patel, can you give us a quick update on the telehealth pilot?
+Insurance denied the prior authorization again, so we need to appeal.
+I think we need more staff on the floor during the morning rush.
+Please don't use patient names on this call, initials only.
+The new hires start orientation next Tuesday, and they'll need badges.
+How are we tracking on the patient satisfaction scores?
+We need to order more protective equipment because we're running low on gloves and masks.
+Okay, thanks everyone, stay safe out there and see you tomorrow.
+Sales were really strong this weekend, especially in the home goods section.
+We need to get the holiday displays up by Friday at the latest.
+Can the regional managers give a quick update on foot traffic?
+Our online orders are up, but in-store pickup is causing long lines.
+We're out of stock on the winter boots again, so what's going on with the supplier?
+Please remind your teams to push the loyalty program at checkout.
+Shrink is up about two percent at the downtown location.
+Let's talk about staffing for Black Friday, because we're going to need everyone.
+The new point of sale system keeps crashing, and customers are getting frustrated.
+How did the promotion on the spring collection perform?
+I want every store to do a full inventory count before the end of the quarter.
+Customer complaints about returns have gone up, so let's review the policy.
+Can you send me the planogram for the new endcap?
+We need to mark down the summer stuff to make room for the new shipment.
+Who's covering the store manager role while Kevin is on leave?
+Our conversion rate dropped last week, any thoughts on why?
+Let's make sure the fitting rooms are cleaned and organized every hour.
+Great job everyone, the district hit its target for the month.
+Can you share your screen and walk us through the pull request?
+The build has been failing since yesterday afternoon, does anyone know why?
+I think we should push the release to next week, we're just not ready.
+Let's do a quick standup, what did everyone work on yesterday?
+I'm blocked on the API changes until the backend team finishes their part.
+We need to add more test coverage before we merge this.
+The load on the database spiked around midnight and we had a few timeouts.
+Can someone take a look at the bug ticket from customer support?
+I'm still waiting on the design specs for the new dashboard.
+Have we considered what happens if the third party service goes down?
+The structural drawings need to be stamped before we can submit them to the city.
+We ran the stress test on the prototype and it failed at about eighty percent load.
+Let's write up a postmortem for the outage and share it with the whole team.
+Okay, so the plan is to refactor the payment module first, then tackle search performance, and then look at the mobile layout if there's time.
+Who's on call this weekend?
+Can you put the action items in the meeting notes so we don't lose track?
+Alright, I think that's everything, thanks everyone, let's sync again Wednesday.
+I sold my old car last weekend to a guy from across town.
+We sold out of tickets for the fundraiser in about two days.
+She drew a little gold star next to every name on the list.
+He got a star on his report card for reading every night.
+I need to send a board request before we can spend that money.
+The board request got approved at Tuesday's meeting.
+We've had three board requests this quarter about the parking lot.
+The board requests usually go out a week before the meeting.
+I can't find the boat key, so we might not go out on the lake today.
+My dad keeps the boat key on a little foam float so it won't sink.
+We bought a box scale so we can weigh packages before we ship them.
+The box scale at the post office said it was just over two pounds.
+They brought the buffoon back for the second season, and he's even funnier.
+Every time they write the buffoon back into the show, the ratings go up.
+Can you grab me a bun from the bakery on your way over?
+She put her hair up in a bun before the call started.
+The cabin dish blew over in the storm, so we had no TV all weekend.
+We had to realign the cabin dish before the satellite signal came back.
+The moderators took the chat threats seriously and banned that account.
+We reported all the chat threats to the platform's safety team.
+The cat clawed the arm of the couch again last night.
+He clawed his way up from the mailroom to running the department.
+I hit a clod of dirt with the mower and it flew everywhere.
+The kids threw clods of mud at each other in the backyard.
+The doctor said the scan showed a small clot, and they're keeping an eye on it.
+The vet found a few clots on it when she checked the dog's leg.
+The ultrasound showed two clots on it, so they started him on blood thinners.
+The nurse said there were clots on it but nothing that needed surgery.
+The build saves a cloud artifact every time someone merges to main.
+I downloaded the cloud artifact from last night's build to test it.
+Our pipeline keeps the cloud artifacts for thirty days before deleting them.
+We're paying a lot to store old cloud artifacts we never use.
+Most of our cloud code runs as small functions that only start when they're needed.
+We moved the reporting job into cloud code so it doesn't run on anyone's laptop.
+For ice cream you start with a cold base and then churn it.
+Let the custard chill overnight so you have a cold base in the morning.
+My cousin's school has eleven labs, just for science classes.
+The new building will have eleven labs and a big lecture hall.
+The tide went out and left a long stretch of flat mud along the shore.
+We walked across the flat mud at low tide looking for crabs.
+Let's go plan the party once this call is over.
+I'll go plan the route while you pack the car.
+That restaurant has a gold steak wrapped in actual gold leaf.
+He ordered the gold steak just so he could post a picture of it.
+The trackers send their locations to a GPS server every few seconds.
+The GPS server went down, so none of the delivery vans showed up on the map.
+I bought a hanging chair for the balcony, and now I never want to leave it.
+The cat sleeps in the hanging chair all afternoon.
+The software is open source and hence free to use.
+The museum is funded by the city and hence free on Sundays.
+Make sure you wear latex gloves when you clean that up.
+I'm allergic to latex, so the dentist uses a different kind.
+Just paste the words into the lyrics box under the video.
+The lyrics box on the karaoke screen was a line behind the music.
+I put the mail and rebate forms on your desk.
+Don't throw out the mail and rebate slips until the money comes back.
+The printer came with a mail rebate for fifty dollars.
+I always forget to send in the mail rebate before it expires.
+My grandpa says changing a tire is one of the basic man skills.
+He's been working on his man skills, like grilling and fixing the sink.
+We saw a merlin hunting over the field on our walk this morning.
+My son dressed up as Merlin the wizard for the school play.
+The old mine maps show tunnels running right under the town.
+The rescue team pulled out the mine maps before they went in.
+There's a huge mural on the side of the new coffee shop.
+The kids painted a mural in the school hallway.
+The city is paying artists to paint murals under the bridges.
+We walked around downtown just to look at the murals.
+The next dev box we order should have way more memory.
+I'll set up the next dev box for the new hire on Monday.
+The answers are on the back, so see overleaf.
+The form continues overleaf, so don't forget to turn the page.
+She's going home for the holidays to be with her own folk.
+He always says you should take care of your own folk first.
+Some people want a peace tax so their money doesn't go to the military.
+The group has been pushing for a peace tax for years.
+We made little plant cards with the name and watering schedule for each pot.
+The garden center puts plant cards in every tray.
+The magician had planted cards in the audience before the show.
+It turned out the dealer had planted cards in the deck.
+I just need to fix the plot code so the chart labels show up.
+The plot code is in a separate file from the analysis.
+I put in a pool request so we can use it for the party on Saturday.
+The front desk said the pool request has to be in by Friday.
+The building manager gets a lot of pool requests in the summer.
+We stopped taking pool requests after the pump broke.
+My laptop is so old I have to run every game in potato mode.
+I switched the settings to potato mode so the video call would stop lagging.
+The farm stand uses an old potato scale to weigh everything.
+She put the bag on the potato scale and it came to five pounds.
+Hold down the push to talk button when you want to speak.
+Our radios are push to talk, so only one person can talk at a time.
+The pantry is a mess, so let's set some rules for who cleans it.
+The rules say you have to be eighteen to sign up.
+There was a red kernel in the bag of yellow corn.
+Every ear of that heirloom corn has at least one red kernel.
+My sister is moving to Seoul for work next spring.
+We had the best food of the trip in Seoul.
+That song has so much soul.
+He put his heart and soul into that project.
+She brought spare roses in case some of the bouquet wilted.
+We had a few spare roses left, so I put them on the kitchen table.
+Can you send the spec back with your comments by Thursday?
+The client sent the spec back with a lot of changes.
+The vendor emailed us a spec pack with all the product drawings.
+I'll print out the spec pack before the site visit.
+Leave your bags in the staff box behind the counter.
+The staff box at the stadium has the best view of the field.
+My grandma keeps all her old letters in a stamp box.
+I found a stamp box full of foreign stamps at the flea market.
+The bike has a steel guard over the chain so your pants don't get caught.
+We put a steel guard around the tree so the cars wouldn't hit it.
+I use a step box for my morning workout.
+The gym's step box is too high for me, so I use the lower one.
+I bought a speaker with super bass and now the neighbors complain.
+These headphones have super bass, so the music really thumps.
+Have you heard this rapper?
+This rapper just put out an album that everyone's talking about.
+I can help you with your homework and vice versa.
+She likes cats more than dogs, and her husband is the other way around, vice versa.
+I'll be gone for two weeks in January.
+It took weeks to get the permit approved.

@@ -16,7 +16,10 @@
 #   Term | heard as | ...     also rewrites known mishearings to Term. Mishearings
 #                             made of real words ("clots on it") are only fixed in
 #                             technical sentences (a path, /command or known term);
-#                             prefix one with ! to fix it everywhere ("Murmur | !mural").
+#                             prefix one with ! to fix it everywhere, only when the phrase never
+#                             occurs in ordinary speech ("Claude Code | !clot code"). A phrase with a
+#                             plain meaning ("mural", "potato mode") gets cue words instead. The test
+#                             everydaySpeechIsLeftAlone checks this against Tests/MurmurCoreTests/EverydaySpeech.txt.
 #                             A mishearing with any non-dictionary word ("soul 6.1",
 #                             "Quinn models") is always fixed, ! or not.
 #   ?alias forces a nearby technical marker even for a non-dictionary alias.
@@ -63,7 +66,7 @@ Vox
 Vox skill | box skill [video animation animations explainer scene]
 Vox thread | !walk thread
 Manim
-Manim skills | !man skills
+Manim skills | man skills [video animation animations chart explainer Vox]
 OpenCode Go
 UniProt
 Companies House
@@ -335,18 +338,18 @@ garfield-oo7
 # ("tail scale", "open f1") are fixed automatically and don't need rules.
 
 ## Corrections
-Murmur | !mural | !murals
+Murmur | ?mural [app dictation vocabulary pill transcription history] | ?murals [app dictation vocabulary pill transcription history]
 Murmur app | mama app | MyMA app
 Murmur application | !murderer application | !moment application
 TouchDeck | !touch desk | !tocuhdesk | !tochdesk
 EpitopeMiner | !Epitope minor | !epic of minor | !epitome minor
-ReadKernel | !red kernel | !red colonel
+ReadKernel | ?red kernel [repo project app Yashraj site] | ?red colonel [repo project app Yashraj site]
 jackdaw-balatro | jack Balatro | Jacko Balatro
 Vocabulary.txt | vocabulary.ESC
 Claude Sonnet | clots on it | clot on it | clot sonnet | cloud sonnet
 Sonnet | soneet | sonet
 Claude Opus | cloud opus | clot opus
-Claude Code | clot code | !cloud code | clawed code | !plot code | !cloth code | !clot code
+Claude Code | !clot code | cloud code [Claude Opus Sonnet ultracode subagents skill skills MVP CLI] | !clawed code | plot code [Claude Opus Sonnet ultracode subagents] | !cloth code
 Claude | clawed | clod
 Sol 6.1 | soul 6.1
 Sol | ?soul [opus council review] | Saul
@@ -365,17 +368,17 @@ ElevenLabs | 11 apps [api voice] | eleven labs [api voice credits key] | 11 labs
 UI/UX | URUX | UYUX
 API | EPI
 LaTeX | latex
-Overleaf | !overleaf
+Overleaf | overleaf [LaTeX paper poster PDF]
 Bun | bun
 three PRs | 3P hours
 own fork | ?own folk [repository repo branch]
 PRs | PRS
-poteto mode | !potato mode
+poteto mode | ?potato mode [pstack skill skills Claude Opus Codex Gemini GPT GLM chat repository installed website application]
 T3 Code | D3 code | P3 code | G3 code
 T3 Connect | !treaty connect
-pstack | !peace tax
-poteto skill | !potato skill | !potato scale
-poteto skills | !potato skills
+pstack | ?peace tax [skill skills poteto plugin Claude]
+poteto skill | ?potato skill [pstack skill skills Claude Opus Codex Gemini GPT GLM chat repository installed website application] | ?potato scale [pstack skill skills Claude Opus Codex Gemini GPT GLM chat repository installed website application]
+poteto skills | ?potato skills [pstack skill skills Claude Opus Codex Gemini GPT GLM chat repository installed website application]
 HTML page | !HDMI page | !HDM page | !CML page
 Supabase | !Superbase | ?super base [tables records database key] | ?super Bass [tables records database key]
 sudo password | !pseudo password | !solar password
@@ -394,16 +397,16 @@ Qwen models | Quinn models
 DeepSeek-V4 | deep sea 4
 AGENTS.md | Esta MD | agents.d | agent start MD | agents MD | agent.MB | agent.MD | agent to M5 | agent for MB
 CLAUDE.md | claw.md | clawed.md | cloud.md
-dev box | !staff box | !stamp box | !step box | !deaf box | !death box | !Dave box | !stand box | deadbox
-Linux dev box | !limits deaf box | !next staff box | !next dev box | !next text dev box | lyrics box | Lennox death box
+dev box | ?staff box [Linux SSH Tailscale install server CLI] | ?stamp box [Linux SSH Tailscale install server CLI] | ?step box [Linux SSH Tailscale install server CLI] | !deaf box | !death box | !Dave box | ?stand box [Linux SSH Tailscale install server CLI] | deadbox
+Linux dev box | !limits deaf box | !next staff box | next dev box [SSH Tailscale install server CLI MacBook] | !next text dev box | Lennox death box
 Linux | Lennox
 waveform | !wave perform
-pull request | !board request | !pole request | pool request [github repo merge branch pr number built]
-pull requests | !board requests | !pole requests | pool requests [github repo merge branch pr number built]
+pull request | board request [github repo merge branch pr number built] | !pole request | pool request [github repo merge branch pr number built]
+pull requests | board requests [github repo merge branch pr number built] | !pole requests | pool requests [github repo merge branch pr number built]
 720p | !720 P
 1080p | !1080 P
 360p | !360 P | !360 B
-mind maps | !mine maps
+mind maps | ?mine maps [HTML diagram notes page]
 ante 1 | anti-one | anti one | anti-1 | anti 1
 ante 2 | anti-two | anti two | anti-2 | anti 2 | anti-to | ?anti to [joker blind]
 ante 3 | anti-three | anti three | anti-3 | anti 3
@@ -416,16 +419,16 @@ mult joker | mud joker | malt joker | multiply joker
 flat mult | flat mud | !flat malt | flat mall
 flat mult joker | !flat mud joker | !flat multiply joker
 Hanging Chad | ?hanging chair [card deck joker] | !hanging chat | !handing chat
-Cavendish | !cabin dish | Camish
-Mail-In Rebate | !male rebate | !mail and rebate | !million rebate | !mail rebate
-Spare Trousers | !spare roses
+Cavendish | cabin dish [joker jokers blind ante Balatro deck tarot voucher] | Camish
+Mail-In Rebate | !male rebate | mail and rebate [joker jokers blind ante Balatro deck tarot voucher] | !million rebate | mail rebate [joker jokers blind ante Balatro deck tarot voucher]
+Spare Trousers | spare roses [joker jokers blind ante Balatro deck tarot voucher]
 blue seal card | !blue scene card | !blue ski card | !blue sealed card
 Buffoon Pack | !buff pack | ?buffoon back [jokers joker pack]
 Steel Joker | !steel guard joker | !Steve Jacob | steel guard
-spectral pack | !spec pack | ?spec back [joker deck money]
-spectral packs | !spec backs | !spectrum packs
-planet cards | !plant cards | !planted cards
-GPU server | GPS server
+spectral pack | spec pack [joker jokers blind ante Balatro deck tarot voucher] | spec back [joker jokers blind ante Balatro deck tarot voucher]
+spectral packs | spec backs [joker jokers blind ante Balatro deck tarot voucher] | spectrum packs [joker jokers blind ante Balatro deck tarot voucher]
+planet cards | plant cards [joker jokers blind ante Balatro tarot] | planted cards [joker jokers blind ante Balatro tarot]
+GPU server | GPS server [model inference training CUDA GPU]
 kubectl | !cube control | !cube cuddle | kube control
 Firehose | firhose
 Wispr Flow | whisphr flow
@@ -455,7 +458,7 @@ Pinnacle@Duxton | pinnacle at Duxton
 vocabulary | vocability
 dev box | !def box | Def box
 spectral pack | !spectral back
-hands-free | !hence free
+hands-free | hence free [Sidekick push-to-talk talk mic mode]
 push-to-talk | push to talk [Sidekick hands-free mic]
 Sidekick
 ultracode | ultra code
@@ -466,8 +469,8 @@ Gold Stake | gold steak [plays joker blind run stake Balatro]
 White Stake | white steak [plays joker blind run stake Balatro Gold]
 HTML | HDML
 HTML document | !HDMI document
-Claude artifact | !cloud artifact
-Claude artifacts | !cloud artifacts
+Claude artifact | cloud artifact [Claude HTML presentation page deck slides]
+Claude artifacts | cloud artifacts [Claude HTML presentation page deck slides]
 Vercel | Versal | versal | versa [deployment deploy Supabase]
 Supabase | super-based [deployment Vercel tables database] | super best [deployment Vercel tables database]
 Bevel | Bebel

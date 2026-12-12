@@ -146,6 +146,22 @@ private let vocabulary = Vocabulary(text: """
 }
 
 @Suite struct BundledVocabularyTests {
+    /// Transcribing a call with friends must come out as said: no bundled rule may rewrite
+    /// everyday speech, even next to a technical word.
+    @Test func everydaySpeechIsLeftAlone() throws {
+        let here = URL(filePath: #filePath).deletingLastPathComponent()
+        let bundled = Vocabulary(text: try String(contentsOf: here.appending(path: "../../Resources/Vocabulary.txt").standardized,
+                                                  encoding: .utf8))
+        let lines = try String(contentsOf: here.appending(path: "EverydaySpeech.txt"), encoding: .utf8)
+            .split(separator: "\n").map(String.init).filter { !$0.isEmpty && !$0.hasPrefix("#") }
+        #expect(lines.count > 400)
+        for line in lines {
+            #expect(bundled.canonicalize(line) == line)
+            let technical = line.dropLast() + ", and I put the notes on GitHub with Claude."
+            #expect(bundled.canonicalize(String(technical)) == String(technical))
+        }
+    }
+
     /// The shipped list parses and has no term that would rewrite plain English.
     @Test func bundledFileLoads() throws {
         let url = URL(filePath: #filePath).deletingLastPathComponent()
@@ -212,9 +228,9 @@ private let vocabulary = Vocabulary(text: """
         #expect(bundled.canonicalize("Ask GPT 6.2 so to check it, then GB six Luna.") == "Ask GPT-6.2 Sol to check it, then GPT-6 Luna.")
         #expect(bundled.canonicalize("Compare JLM and GLM 553 in a council.") == "Compare GLM and GLM 5.3 in a council.")
         #expect(bundled.canonicalize("Open the threads in G3 code and make an HDMI page.") == "Open the threads in T3 Code and make an HTML page.")
-        #expect(bundled.canonicalize("Use the peace tax and potato skills here.") == "Use the pstack and poteto skills here.")
+        #expect(bundled.canonicalize("Use the peace tax and potato skills here with Claude.") == "Use the pstack and poteto skills here with Claude.")
         #expect(bundled.canonicalize("Do you need the solar password for Superbase?") == "Do you need the sudo password for Supabase?")
-        #expect(bundled.canonicalize("I will open the spec pack, then buy the cabin dish.") == "I will open the spectral pack, then buy the Cavendish.")
+        #expect(bundled.canonicalize("I will open the spec pack and buy the cabin dish joker.") == "I will open the spectral pack and buy the Cavendish joker.")
         #expect(bundled.canonicalize("Keep the male rebate and the next month joker.") == "Keep the Mail-In Rebate and the xmult joker.")
         #expect(bundled.canonicalize("A flat mud joker beats the Steve Jacob here.") == "A flat mult joker beats the Steel Joker here.")
         #expect(bundled.canonicalize("Add the Anthropic EBI key to the cold base.") == "Add the Anthropic API key to the codebase.")
