@@ -32,7 +32,7 @@ final class DictationSession {
     /// `.mixed` only: the Hinglish recognizer, hearing the same audio as `analyzer`.
     private var hinglishAnalyzer: SpeechAnalyzer?
     private var source: (any AudioSource)?
-    private var collector: Task<String, any Error>?
+    private var collector: Task<Recognition, any Error>?
     private var previewCollector: Task<Void, Never>?
     /// Settled text after vocabulary fixes, cached: it only changes when a segment settles.
     private var displayedSettled = (raw: "", fixed: "")
@@ -156,7 +156,7 @@ final class DictationSession {
             collector = Task {
                 async let first = TranscriptionEngine.words(of: english)
                 async let second = TranscriptionEngine.words(of: hinglish)
-                return WordFusion.fuse(try await first, try await second).text
+                return WordFusion.fuse(try await first, try await second)
             }
             try await hinglishAnalyzer.start(inputSequence: source.pipe.makeMirrorStream())
         } else {
@@ -166,7 +166,7 @@ final class DictationSession {
                     transcript.add(segment)
                     if publishPrimary { self?.publish(transcript) }
                 }
-                return transcript.text
+                return Recognition(transcript.text)
             }
         }
         if let preview, let previewAnalyzer {
@@ -236,12 +236,12 @@ final class DictationSession {
                 transcript.add(segment)
                 self?.publish(transcript)
             }
-            return transcript.text
+            return Recognition(transcript.text)
         }
         try await analyzer.start(inputSequence: input)
     }
 
-    /// What the recognizer heard, before vocabulary fixes. Set by `finish()`.
+    /// What the recognizer heard, before translation or vocabulary fixes. Set by `finish()`.
     private(set) var heard = ""
 
     /// Key released: stop the mic and wait for the final text.
@@ -257,10 +257,10 @@ final class DictationSession {
         if let preview {
             Task { await preview.cancelAndFinishNow() }
         }
-        var raw: String
+        let raw: Recognition
         if let run, let recognizer {
             do {
-                raw = try await recognizer.finish(run)
+                raw = Recognition(try await recognizer.finish(run))
             } catch {
                 // Don't lose the dictation: replay the recorded audio into a fresh analyzer.
                 Logger(subsystem: "io.github.garfield-oo7.Murmur", category: "recognizer")
@@ -269,17 +269,19 @@ final class DictationSession {
                 let inputs = source?.pipe.stats.inputs ?? []
                 try await startFreshAnalyzer(input: AsyncStream { c in inputs.forEach { c.yield($0) }; c.finish() })
                 try await analyzer?.finalizeAndFinishThroughEndOfInput()
-                raw = try await collector?.value ?? ""
+                raw = try await collector?.value ?? Recognition("")
             }
         } else {
             let second = hinglishAnalyzer
             async let secondDone: Void = second?.finalizeAndFinishThroughEndOfInput() ?? ()
             try await analyzer?.finalizeAndFinishThroughEndOfInput()
             try await secondDone
-            raw = try await collector?.value ?? ""
+            raw = try await collector?.value ?? Recognition("")
         }
-        heard = raw
-        let text = vocabulary.canonicalize(raw)
+        heard = raw.text
+        let translate = UserDefaults.standard.bool(forKey: HindiTranslation.key)
+        let translation = translate ? await HindiTranslation.translate(raw) : nil
+        let text = vocabulary.canonicalize(translation ?? heard)
         timings.releaseToText = ContinuousClock.now - released
         recordStats()
         return text

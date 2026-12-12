@@ -20,7 +20,9 @@ enum CommandLineTool {
             run { try await transcribe(options) }
         case "--canonicalize":
             let options = parse(args.dropFirst())
-            guard options.files.isEmpty, !options.json, options.engine == nil else { usageError("--canonicalize only accepts --user-vocabulary") }
+            guard options.files.isEmpty, !options.json, !options.translate, options.engine == nil else {
+                usageError("--canonicalize only accepts --user-vocabulary")
+            }
             canonicalize(Vocabulary.load(userFile: options.userVocabulary))
         case "--status":
             printStatus()
@@ -28,16 +30,16 @@ enum CommandLineTool {
             run { try await SMAppService.mainApp.unregister() }
         case "--help", "-h":
             print("""
-                usage: Murmur [--transcribe [--engine dictation|transcription|hinglish] [--user-vocabulary FILE] [--json] AUDIO... |
+                usage: Murmur [--transcribe [--engine dictation|transcription|hinglish] [--translate] [--user-vocabulary FILE] [--json] AUDIO... |
                                --canonicalize [--user-vocabulary FILE] | --status | --unregister-login-item]
                   --transcribe AUDIO...      print what Murmur would type for each audio file (the raw
                                              recognition goes to stderr as "heard: …")
-                    --engine MODE            use dictation, transcription or hinglish (English and Hinglish
-                                           per word) for this command only
+                    --engine MODE            use dictation, transcription or hinglish for this command only
+                    --translate              use hinglish and translate Hindi with installed language packs
                   --realtime               feed each file at speaking speed, like the mic, and report how
                                            long words take to appear (JSON: firstWordMs, medianLagMs)
                     --json                   instead, print one JSON object per file:
-                                             {"file", "heard", "text", "engine"}
+                                             {"file", "heard", "text", "engine"} plus translationMs if translated
                   --canonicalize             apply the vocabulary to each line of stdin, one line out per line in
                   --user-vocabulary FILE     use FILE instead of your vocabulary file (the bundled list still applies)
                   --status                   ask the running app for its status (mic, state) as JSON
@@ -54,6 +56,7 @@ enum CommandLineTool {
     private struct Options {
         var userVocabulary = Vocabulary.userFileURL
         var engine: TranscriptionEngine.Kind?
+        var translate = false
         var json = false
         var realtime = false
         var files: [String] = []
@@ -71,6 +74,8 @@ enum CommandLineTool {
                 case "hinglish": options.engine = .mixed
                 default: usageError("--engine needs dictation, transcription or hinglish")
                 }
+            case "--translate":
+                options.translate = true
             case "--json":
                 options.json = true
             case "--realtime":
@@ -136,14 +141,19 @@ enum CommandLineTool {
     /// Each file gets a fresh analyzer, so its timestamps start at zero.
     private static func transcribe(_ options: Options) async throws {
         let vocabulary = Vocabulary.load(userFile: options.userVocabulary)
-        let kind = options.engine ?? TranscriptionEngine.Kind.current
+        let kind = options.engine ?? (options.translate ? .mixed : TranscriptionEngine.Kind.current)
+        if options.translate && kind != .mixed { usageError("--translate requires --engine hinglish") }
         for file in options.files {
             if kind == .mixed {
                 guard !options.realtime else { usageError("--realtime doesn't support --engine hinglish yet") }
                 async let english = fileWords(file, TranscriptionEngine.makeModule(.mixed) as! SpeechTranscriber)
                 async let hinglish = fileWords(file, TranscriptionEngine.makeHinglishModule())
-                let raw = WordFusion.fuse(try await english, try await hinglish).text
-                try printResult(file: file, raw: raw, text: vocabulary.canonicalize(raw), kind: kind, options: options, clock: nil)
+                let raw = WordFusion.fuse(try await english, try await hinglish)
+                let start = ContinuousClock.now
+                let translation = options.translate ? await HindiTranslation.translate(raw) : nil
+                let elapsed = ContinuousClock.now - start
+                try printResult(file: file, raw: raw.text, text: vocabulary.canonicalize(translation ?? raw.text),
+                                kind: kind, options: options, clock: nil, translationTime: translation == nil ? nil : elapsed)
                 continue
             }
             let preview: DictationTranscriber?
@@ -224,9 +234,10 @@ enum CommandLineTool {
     }
 
     private static func printResult(file: String, raw: String, text: String, kind: TranscriptionEngine.Kind,
-                                    options: Options, clock: LatencyClock?) throws {
+                                    options: Options, clock: LatencyClock?, translationTime: Duration? = nil) throws {
         if options.json {
             var object: [String: Any] = ["file": file, "heard": raw, "text": text, "engine": kind.rawValue]
+            if let translationTime { object["translationMs"] = translationTime / .milliseconds(1) }
             if let clock {
                 object["firstWordMs"] = clock.firstWordMs ?? -1
                 object["medianLagMs"] = clock.medianLagMs ?? -1
