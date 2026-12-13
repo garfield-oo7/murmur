@@ -52,7 +52,7 @@ final class CursorCaption {
         case .field(let frame):
             caret = nil
             field = frame
-        case .secure, .none:
+        case .secure, .noField, .unknown:
             return hide()
         }
         guard !settled.isEmpty || !pending.isEmpty,
@@ -110,12 +110,18 @@ final class CursorCaption {
 private struct CursorCaptionView: View {
     let model: CursorCaption
 
+    /// The panel's padding (6 a side) plus the caption's own (14 a side).
+    private static let horizontalPadding: CGFloat = 40
+    /// About how wide a 13 pt character is, to fit three lines.
+    private static let averageCharacterWidth: CGFloat = 7.4
+
     var body: some View {
         GeometryReader { proxy in
             if let caption = model.caption {
+                let width = proxy.size.width - Self.horizontalPadding
                 CaptionView(settled: caption.settled, pending: caption.pending, lines: 3,
-                            maxCharacters: 3 * Int((proxy.size.width - 40) / 7.4),
-                            width: proxy.size.width - 40, palette: .system)
+                            maxCharacters: 3 * Int(width / Self.averageCharacterWidth),
+                            width: width, palette: .system)
                     .padding(6)
                     .frame(width: proxy.size.width, height: proxy.size.height,
                            alignment: model.below ? .topLeading : .bottomLeading)

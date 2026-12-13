@@ -307,10 +307,11 @@ final class DictationSession {
     /// Key released: stop the mic and wait for the final text.
     func finish() async throws -> String {
         let released = ContinuousClock.now
-        await source?.stop()
-        // No caption work while finishing; the last caption is the final text.
+        // No caption work while finishing, the mic drain included; the last caption is the
+        // final text.
         let show = onLiveText
         onLiveText = nil
+        await source?.stop()
         // Live preview is done once the key is released; cancel it off the critical path
         // so release-to-text waits only on the primary recognizer.
         let preview = previewAnalyzer

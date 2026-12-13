@@ -40,7 +40,7 @@ final class FlowPill {
         self.meter = meter
     }
 
-    private var isEnabled: Bool {
+    var isEnabled: Bool {
         UserDefaults.standard.object(forKey: Self.enabledKey) as? Bool ?? true
     }
 
@@ -256,7 +256,16 @@ private struct PillView: View {
 /// guess dimmed. Above the pill it is white on dark (the pill sets a dark color scheme);
 /// next to the text cursor it follows the system appearance.
 struct CaptionView: View {
-    enum Palette { case pill, system }
+    enum Palette {
+        case pill, system
+
+        var material: Material { self == .pill ? .ultraThinMaterial : .regularMaterial }
+        var tint: Color { .black.opacity(self == .pill ? 0.72 : 0) }
+        var stroke: Color { self == .pill ? .white.opacity(0.14) : Color(nsColor: .separatorColor) }
+        var shadow: Color { .black.opacity(self == .pill ? 0.35 : 0.2) }
+        var settled: Color { self == .pill ? .white : .primary }
+        var guess: Color { self == .pill ? .white.opacity(0.78) : Color(nsColor: .tertiaryLabelColor) }
+    }
 
     let settled: String
     let pending: String
@@ -279,11 +288,10 @@ struct CaptionView: View {
             .padding(.vertical, 9)
             .background(
                 shape
-                    .fill(palette == .pill ? .ultraThinMaterial : .regularMaterial)
-                    .overlay(shape.fill(.black.opacity(palette == .pill ? 0.72 : 0)))
-                    .overlay(shape.strokeBorder(palette == .pill ? .white.opacity(0.14) : Color(nsColor: .separatorColor),
-                                                lineWidth: 0.5))
-                    .shadow(color: .black.opacity(palette == .pill ? 0.35 : 0.2), radius: 8, y: 3)
+                    .fill(palette.material)
+                    .overlay(shape.fill(palette.tint))
+                    .overlay(shape.strokeBorder(palette.stroke, lineWidth: 0.5))
+                    .shadow(color: palette.shadow, radius: 8, y: 3)
             )
     }
 
@@ -303,9 +311,9 @@ struct CaptionView: View {
             }
         }
         var text = AttributedString(settled)
-        text.foregroundColor = palette == .pill ? .white : .primary
+        text.foregroundColor = palette.settled
         var guess = AttributedString(pending)
-        guess.foregroundColor = palette == .pill ? .white.opacity(0.78) : Color(nsColor: .tertiaryLabelColor)
+        guess.foregroundColor = palette.guess
         text.append(guess)
         return text
     }

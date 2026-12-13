@@ -56,9 +56,9 @@ final class DictationController {
     @ObservationIgnored private var hotkeyModifiers: CGEventFlags = []
     /// The live-text setting, read when a recording starts.
     @ObservationIgnored private var placement = LiveTextPlacement.off
-    /// Where the focused text field is: nil until the first read for this recording.
-    @ObservationIgnored private var anchor: TextAnchor?
-    /// Re-reads `anchor` while the key is held.
+    /// Where the focused text field is.
+    @ObservationIgnored private var anchor = TextAnchor.unknown
+    /// Re-reads `anchor` until the recording ends.
     @ObservationIgnored private var anchorTask: Task<Void, Never>?
     /// The latest live text from the session.
     @ObservationIgnored private var liveCaption = (settled: "", pending: "")
@@ -112,13 +112,15 @@ final class DictationController {
         let session = DictationSession(pressedAt: pressedAt, recognizer: recognizer, meter: meter, testAudio: testAudio)
         self.session = session
         placement = .current
-        anchor = nil
+        // Above the waveform with no waveform shows nothing.
+        if placement == .pill, !pill.isEnabled { placement = .off }
+        anchor = .unknown
         liveCaption = ("", "")
+        // The last recording's panel may still be fading out.
+        cursorCaption.hide()
         if placement != .off || logsTranscripts {
             session.onLiveText = { [weak self, weak session] settled, pending in
                 guard let self, let session, self.session === session else { return }
-                // The final text comes after release, when the anchor is no longer re-read.
-                if self.state == .finalizing, IsSecureEventInputEnabled() { self.anchor = .secure }
                 self.liveCaption = (settled, pending)
                 self.showLiveText()
                 if self.logsTranscripts { Self.log.notice("live: \(settled, privacy: .public) [\(pending, privacy: .public)]") }
@@ -137,7 +139,9 @@ final class DictationController {
                 try await session.start()
             } catch {
                 Self.log.error("start failed: \(error, privacy: .public)")
-                if self.session === session { self.reset() }
+                // Cancelled or replaced meanwhile: the failure is no longer the user's concern.
+                guard self.session === session else { return false }
+                self.reset()
                 if let error = error as? DictationError { self.fail(error) } else { self.fail(message: error.localizedDescription) }
                 return false
             }
@@ -159,9 +163,9 @@ final class DictationController {
             return
         }
         state = .finalizing
-        anchorTask?.cancel()
         pill.transcribing()
         let startTask = self.startTask
+        let pressedAt = self.pressedAt
         Task {
             guard await startTask?.value == true, self.session === session else { return }
             let app = self.targetApp
@@ -174,8 +178,9 @@ final class DictationController {
             } catch {
                 Self.log.error("finish failed: \(error, privacy: .public)")
                 record("", .failed, error.localizedDescription)
+                guard self.session === session else { return }
                 if let error = error as? DictationError { self.fail(error) } else { self.fail(message: error.localizedDescription) }
-                if self.session === session { self.reset() }
+                self.reset()
                 return
             }
             self.logTimings(session.timings, held: held)
@@ -197,17 +202,21 @@ final class DictationController {
                 } else if !text.isEmpty {
                     record(text, .notInserted, nil)
                 }
-                self.pill.finished()
-                self.cursorCaption.finished()
-                if self.session === session { self.reset() }
-                // Pop once the clipboard holds what the user had copied again, unless the
-                // next dictation has started by then.
-                await TextInserter.pendingRestore?.value
-                if self.state == .idle { Sound.stop.play() }
+                if self.session === session {
+                    self.pill.finished()
+                    self.cursorCaption.finished()
+                    self.reset()
+                    // Pop once the clipboard holds what the user had copied again, unless the
+                    // next dictation has started by then.
+                    await TextInserter.clipboardRestored()
+                    if self.pressedAt == pressedAt { Sound.stop.play() }
+                }
             } catch {
                 record(text, .notInserted, error.localizedDescription)
-                if let error = error as? DictationError { self.fail(error) } else { self.fail(message: error.localizedDescription) }
-                if self.session === session { self.reset() }
+                if self.session === session {
+                    if let error = error as? DictationError { self.fail(error) } else { self.fail(message: error.localizedDescription) }
+                    self.reset()
+                }
             }
             // Pick up vocabulary edits for next time (no-op if unchanged).
             if TranscriptionEngine.Kind.current == .dictation {
@@ -243,21 +252,30 @@ final class DictationController {
 
     // MARK: Live text
 
-    /// Reads where the focused text field is at key-down and every 0.5 s until release, so
-    /// the live text follows focus and hides at once in a password field.
+    /// Reads where the focused text field is at key-down and every 0.5 s until the text is
+    /// in, so the live text follows focus and hides in a password field.
     private func trackAnchor(of session: DictationSession) {
         anchorTask?.cancel()
-        let enablingAccessibility = placement == .cursor
+        let secureOnly = placement == .pill
         anchorTask = Task {
+            var anchorPID: pid_t?
             while !Task.isCancelled {
                 let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
                 let height = NSScreen.screens.first?.frame.height ?? 0
-                let anchor = await Task.detached {
-                    pid.map { TextAnchor.resolve(pid: $0, primaryScreenHeight: height, enablingAccessibility: enablingAccessibility) }
-                        ?? TextAnchor.none
+                let read = await Task.detached {
+                    pid.map { TextAnchor.resolve(pid: $0, primaryScreenHeight: height, secureOnly: secureOnly) }
+                        ?? TextAnchor.noField
                 }.value
                 guard !Task.isCancelled, self.session === session else { return }
-                self.anchor = anchor
+                guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
+                    // Read from an app that has lost focus since: read the new one now.
+                    self.anchor = .unknown
+                    self.showLiveText()
+                    continue
+                }
+                // A busy app keeps its last field rather than sending the text to the pill.
+                if read != .unknown || pid != anchorPID { self.anchor = read }
+                anchorPID = pid
                 self.showLiveText()
                 try? await Task.sleep(for: .milliseconds(500))
             }
@@ -269,15 +287,17 @@ final class DictationController {
     /// field, or the field not read yet).
     private func showLiveText() {
         let (settled, pending) = liveCaption
+        // Checked on every update: a password field may have taken focus since the last read.
+        let anchor = IsSecureEventInputEnabled() ? .secure : self.anchor
         var inPill = false
         switch (placement, anchor) {
-        case (.off, _), (_, nil), (_, .secure?):
+        case (.off, _), (_, .unknown), (_, .secure):
             cursorCaption.hide()
-        case (.pill, _), (.cursor, .some(.none)):
+        case (.pill, _), (.cursor, .noField):
             cursorCaption.hide()
             inPill = true
-        case (.cursor, let field?):
-            cursorCaption.show(settled: settled, pending: pending, at: field)
+        case (.cursor, .caret), (.cursor, .field):
+            cursorCaption.show(settled: settled, pending: pending, at: anchor)
         }
         pill.liveText(settled: inPill ? settled : "", pending: inPill ? pending : "")
     }
@@ -309,6 +329,7 @@ final class DictationController {
     private func reset() {
         session = nil
         state = .idle
+        anchorTask?.cancel()
     }
 
     private func fail(_ error: DictationError) {

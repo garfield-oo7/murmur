@@ -80,10 +80,15 @@ enum TextInserter {
 
     /// Puts back what was on the clipboard before the last paste. It finishes about 400 ms
     /// after ⌘V; the next paste waits for it, so it never saves our text as the user's.
-    private(set) static var pendingRestore: Task<Void, Never>?
+    private static var pendingRestore: Task<Void, Never>?
+
+    /// Returns once the clipboard holds again what was there before the last paste.
+    static func clipboardRestored() async {
+        await pendingRestore?.value
+    }
 
     private static func paste(_ text: String) async {
-        await pendingRestore?.value
+        await clipboardRestored()
         let pasteboard = NSPasteboard.general
         let saved = snapshot(pasteboard)
 

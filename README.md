@@ -42,7 +42,7 @@ It quits Murmur, removes the login item, the app, its settings, your vocabulary 
 - Password fields (and Terminal with Secure Keyboard Entry) block typed input on purpose. Murmur then leaves the text in its menu.
 - While you hold the shortcut, a small **waveform pill** at the bottom of the screen shows Murmur is listening. Its bars follow your voice, then shimmer while the text is produced. It never takes focus from your app.
 - **Live text:** while you speak, Murmur shows what it hears about half a second behind your voice, with your vocabulary already applied. Settled words are in normal text and words that are still a guess are gray. Nothing is typed until you let go, and then the text is pasted once, so one undo removes it and Esc leaves the field as it was. Choose where it shows with **Settings → Show words as you speak**:
-  - **Near the text cursor** (default): a small panel just below the line you're typing on, or above the text field when Murmur can't find the cursor. It follows the system's light or dark look. Where Murmur can't find a text field (most terminals, for example), the caption above the waveform shows instead.
+  - **Near the text cursor** (default): a small panel just below the line you're typing on, or above the text field when Murmur can't find the cursor. It follows the system's light or dark look. In apps where Murmur can't find the text field, the caption above the waveform shows instead.
   - **Above the waveform**: the last two lines in a dark caption above the pill.
   - **Off**: no live text.
 
