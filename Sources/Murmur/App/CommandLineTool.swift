@@ -40,7 +40,9 @@ enum CommandLineTool {
                     --realtime               feed each file at speaking speed, like the mic. With dictation, report
                                              how long words take to appear (JSON: firstWordMs, medianLagMs); otherwise
                                              run a real dictation and report the live caption shown at release and
-                                             the last one (JSON: captionAtRelease, lastCaption)
+                                             the last one (JSON: captionAtRelease, lastCaption, releaseMs, and
+                                             englishTailSec and hinglishTailSec, the audio each recognizer had
+                                             not settled at release, or -1)
                       --captions             also every live caption, in order (JSON: captions)
                     --json                   instead, print one JSON object per file:
                                              {"file", "heard", "text", "engine"} plus translationMs if translated
@@ -220,7 +222,7 @@ enum CommandLineTool {
         let atRelease = captions.last ?? ("", "")
         let text = try await session.finish()
         try printResult(file: file, raw: session.heard, text: text, kind: kind, options: options, clock: nil,
-                        captions: (atRelease, captions))
+                        captions: (atRelease, captions), timings: session.timings)
     }
 
     private static func fileWords(_ file: String, _ module: SpeechTranscriber) async throws -> [RecognizedWord] {
@@ -232,7 +234,8 @@ enum CommandLineTool {
 
     private static func printResult(file: String, raw: String, text: String, kind: TranscriptionEngine.Kind,
                                     options: Options, clock: LatencyClock?, translationTime: Duration? = nil,
-                                    captions: (atRelease: (String, String), all: [(String, String)])? = nil) throws {
+                                    captions: (atRelease: (String, String), all: [(String, String)])? = nil,
+                                    timings: DictationSession.Timings? = nil) throws {
         if options.json {
             var object: [String: Any] = ["file": file, "heard": raw, "text": text, "engine": kind.rawValue]
             if let translationTime { object["translationMs"] = translationTime / .milliseconds(1) }
@@ -241,6 +244,11 @@ enum CommandLineTool {
                 let last = captions.all.last ?? ("", "")
                 object["lastCaption"] = [last.0, last.1]
                 if options.captions { object["captions"] = captions.all.map { [$0.0, $0.1] } }
+            }
+            if let timings {
+                object["releaseMs"] = Int(timings.releaseToText / .milliseconds(1))
+                object["englishTailSec"] = timings.englishTail.map { ($0 * 100).rounded() / 100 } ?? -1
+                object["hinglishTailSec"] = timings.hinglishTail.map { ($0 * 100).rounded() / 100 } ?? -1
             }
             if let clock {
                 object["firstWordMs"] = clock.firstWordMs ?? -1

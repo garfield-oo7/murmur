@@ -44,13 +44,16 @@ enum TextInserter {
     private static let log = Logger(subsystem: "io.github.garfield-oo7.Murmur", category: "insert")
 
     /// `hotkey`: the dictation shortcut's modifiers, which may still be down at release.
-    static func insert(_ text: String, holding hotkey: CGEventFlags) async throws {
+    /// `releasedAt`: when the shortcut was released, for the log.
+    static func insert(_ text: String, holding hotkey: CGEventFlags, releasedAt: ContinuousClock.Instant) async throws {
         guard AXIsProcessTrusted() else { throw Failure.notTrusted }
         // Secure Event Input (password fields, Terminal's Secure Keyboard Entry) drops
         // synthesized key events, so paste and typing would silently do nothing.
         guard !IsSecureEventInputEnabled() else { throw Failure.secureInput }
 
+        let waitStart = ContinuousClock.now
         await waitForModifierRelease(holding: hotkey)
+        let modifierWait = ContinuousClock.now - waitStart
         let text = withLeadingSpaceIfNeeded(text)
         let app = NSWorkspace.shared.frontmostApplication?.localizedName ?? "?"
 
@@ -67,7 +70,10 @@ enum TextInserter {
                 await paste(text)
             }
         }
-        log.notice("inserted \(text.count) chars into \(app, privacy: .public) via \(method.rawValue, privacy: .public)")
+        log.notice("""
+            inserted \(text.count) chars into \(app, privacy: .public) via \(method.rawValue, privacy: .public), \
+            modifier wait \(ms(modifierWait), privacy: .public), key-up→sent \(ms(ContinuousClock.now - releasedAt), privacy: .public)
+            """)
     }
 
     // MARK: Paste

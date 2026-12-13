@@ -18,6 +18,12 @@ final class DictationSession {
         var drainEndedEarly = false
         var sharedAnalyzer = false
         var firstTimestamp: Double?
+        /// Seconds of audio each recognizer had heard but not settled when asked to finish,
+        /// and how long finishing took. Hinglish only with English + Hinglish.
+        var englishTail: Double?
+        var hinglishTail: Double?
+        var englishFinalize: Duration?
+        var hinglishFinalize: Duration?
     }
 
     private(set) var timings = Timings()
@@ -302,6 +308,9 @@ final class DictationSession {
     func finish() async throws -> String {
         let released = ContinuousClock.now
         await source?.stop()
+        // No caption work while finishing; the last caption is the final text.
+        let show = onLiveText
+        onLiveText = nil
         // Live preview is done once the key is released; cancel it off the critical path
         // so release-to-text waits only on the primary recognizer.
         let preview = previewAnalyzer
@@ -326,9 +335,11 @@ final class DictationSession {
                 raw = try await collector?.value ?? Recognition("")
             }
         } else {
-            let second = hinglishAnalyzer
-            async let secondDone: Void = second?.finalizeAndFinishThroughEndOfInput() ?? ()
+            async let secondDone: Void = finishHinglish()
+            timings.englishTail = unsettledSeconds(after: hinglishAnalyzer == nil ? confirmed.through : fused.english.through)
+            let started = ContinuousClock.now
             try await analyzer?.finalizeAndFinishThroughEndOfInput()
+            timings.englishFinalize = ContinuousClock.now - started
             try await secondDone
             raw = try await collector?.value ?? Recognition("")
         }
@@ -337,11 +348,27 @@ final class DictationSession {
         let text = vocabulary.canonicalize(translation ?? heard)
         timings.releaseToText = ContinuousClock.now - released
         recordStats()
-        // The caption ends on exactly what gets typed; later guesses must not replace it.
-        let show = onLiveText
-        onLiveText = nil
+        // The caption ends on exactly what gets typed.
         show?(text, "")
         return text
+    }
+
+    private func finishHinglish() async throws {
+        guard let hinglishAnalyzer else { return }
+        timings.hinglishTail = unsettledSeconds(after: fused.hinglish.through)
+        let started = ContinuousClock.now
+        try await hinglishAnalyzer.finalizeAndFinishThroughEndOfInput()
+        timings.hinglishFinalize = ContinuousClock.now - started
+    }
+
+    /// Audio heard but not settled through `settled`, an audio time from the recognizer. Mic
+    /// audio times are host time and start at the first buffer's; a track that has settled
+    /// nothing yet reports 0.
+    private func unsettledSeconds(after settled: Double) -> Double {
+        let stats = source?.pipe.stats
+        let heard = stats?.seconds ?? 0
+        let start = stats?.firstStartTime.flatMap { $0.isNumeric ? $0.seconds : nil } ?? 0
+        return min(max(start + heard - max(settled, start), 0), heard)
     }
 
     /// Stops everything that was started. Calling it again does nothing.

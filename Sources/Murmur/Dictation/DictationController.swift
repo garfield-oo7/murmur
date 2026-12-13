@@ -133,7 +133,8 @@ final class DictationController {
         keyIsDown = false
         guard !isRestarting else { return }
         guard state == .starting || state == .listening, let session else { return }
-        let held = ContinuousClock.now - pressedAt
+        let releasedAt = ContinuousClock.now
+        let held = releasedAt - pressedAt
         guard held >= Self.minimumHold else {
             Self.log.notice("tap of \(ms(held), privacy: .public) ignored")
             cancel(quietly: true)
@@ -167,7 +168,7 @@ final class DictationController {
             }
             do {
                 if !text.isEmpty, self.insertsText {
-                    try await self.insert(text)
+                    try await self.insert(text, releasedAt: releasedAt)
                     record(text, .inserted, nil)
                     if self.logsTranscripts {
                         try? await Task.sleep(for: .milliseconds(500))
@@ -221,9 +222,9 @@ final class DictationController {
 
     // MARK: Helpers
 
-    private func insert(_ text: String) async throws {
+    private func insert(_ text: String, releasedAt: ContinuousClock.Instant) async throws {
         do {
-            try await TextInserter.insert(text, holding: hotkeyModifiers)
+            try await TextInserter.insert(text, holding: hotkeyModifiers, releasedAt: releasedAt)
         } catch TextInserter.Failure.notTrusted {
             throw DictationError.accessibilityNotAllowed
         }
@@ -265,9 +266,15 @@ final class DictationController {
             mic peak \(self.meter.peakDB, format: .fixed(precision: 1), privacy: .public) dBFS, \
             shared analyzer \(t.sharedAnalyzer, privacy: .public), \
             first timestamp \(t.firstTimestamp ?? -1, format: .fixed(precision: 3), privacy: .public)s, \
+            unsettled en \(seconds(t.englishTail), privacy: .public) hi \(seconds(t.hinglishTail), privacy: .public), \
+            finalize en \(t.englishFinalize.map(ms) ?? "–", privacy: .public) hi \(t.hinglishFinalize.map(ms) ?? "–", privacy: .public), \
             release→text \(ms(t.releaseToText), privacy: .public)
             """)
     }
+}
+
+private func seconds(_ value: Double?) -> String {
+    value.map { String(format: "%.2fs", $0) } ?? "–"
 }
 
 /// Short system sounds for start / stop / cancel. Fire-and-forget.
