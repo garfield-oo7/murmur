@@ -17,7 +17,7 @@ final class AppModel {
     @ObservationIgnored private var settingsWindow: NSWindow?
 
     init() {
-        hotkey.onPress = { [dictation] in dictation.keyDown() }
+        hotkey.onPress = { [dictation, hotkey] in dictation.keyDown(holding: hotkey.shortcut.eventFlags) }
         hotkey.onRelease = { [dictation] in dictation.keyUp() }
         hotkey.onCancel = { [dictation] in dictation.cancel() }
         hotkey.onRestart = { [dictation] in dictation.restart() }

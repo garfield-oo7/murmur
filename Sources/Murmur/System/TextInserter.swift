@@ -43,13 +43,14 @@ enum TextInserter {
 
     private static let log = Logger(subsystem: "io.github.garfield-oo7.Murmur", category: "insert")
 
-    static func insert(_ text: String) async throws {
+    /// `hotkey`: the dictation shortcut's modifiers, which may still be down at release.
+    static func insert(_ text: String, holding hotkey: CGEventFlags) async throws {
         guard AXIsProcessTrusted() else { throw Failure.notTrusted }
         // Secure Event Input (password fields, Terminal's Secure Keyboard Entry) drops
         // synthesized key events, so paste and typing would silently do nothing.
         guard !IsSecureEventInputEnabled() else { throw Failure.secureInput }
 
-        await waitForModifierRelease()
+        await waitForModifierRelease(holding: hotkey)
         let text = withLeadingSpaceIfNeeded(text)
         let app = NSWorkspace.shared.frontmostApplication?.localizedName ?? "?"
 
@@ -71,7 +72,12 @@ enum TextInserter {
 
     // MARK: Paste
 
+    /// Puts back what was on the clipboard before the last paste. It finishes about 400 ms
+    /// after ⌘V; the next paste waits for it, so it never saves our text as the user's.
+    private(set) static var pendingRestore: Task<Void, Never>?
+
     private static func paste(_ text: String) async {
+        await pendingRestore?.value
         let pasteboard = NSPasteboard.general
         let saved = snapshot(pasteboard)
 
@@ -88,9 +94,11 @@ enum TextInserter {
 
         // Apps read the pasteboard when they handle ⌘V, sometimes a little later
         // (Electron). Restore afterwards, unless something else has been copied since.
-        try? await Task.sleep(for: .milliseconds(400))
-        if pasteboard.changeCount == ourChange {
-            restore(saved, to: pasteboard)
+        pendingRestore = Task {
+            try? await Task.sleep(for: .milliseconds(400))
+            if pasteboard.changeCount == ourChange {
+                restore(saved, to: pasteboard)
+            }
         }
     }
 
@@ -184,13 +192,17 @@ enum TextInserter {
 
     // MARK: Keyboard helpers
 
-    /// The hotkey's modifiers (e.g. Option) may still be down when the transcript is
-    /// ready, which would turn ⌘V into ⌥⌘V. Wait briefly for them to be released.
-    private static func waitForModifierRelease() async {
+    /// Modifiers still down when the transcript is ready could turn ⌘V into another
+    /// shortcut. Wait up to 1 s for them to be released, but only 150 ms when just the
+    /// hotkey's own are held: people keep Option down to chain dictations, and ⌘V comes
+    /// from a private source with explicit flags.
+    private static func waitForModifierRelease(holding hotkey: CGEventFlags) async {
         let modifiers: CGEventFlags = [.maskAlternate, .maskControl, .maskShift, .maskCommand]
-        let deadline = ContinuousClock.now + .seconds(1)
-        while ContinuousClock.now < deadline,
-              !CGEventSource.flagsState(.combinedSessionState).intersection(modifiers).isEmpty {
+        let start = ContinuousClock.now
+        while true {
+            let held = CGEventSource.flagsState(.combinedSessionState).intersection(modifiers)
+            let limit: Duration = hotkey.isSuperset(of: held) ? .milliseconds(150) : .seconds(1)
+            guard !held.isEmpty, ContinuousClock.now - start < limit else { return }
             try? await Task.sleep(for: .milliseconds(10))
         }
     }

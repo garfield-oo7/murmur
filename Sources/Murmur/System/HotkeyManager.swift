@@ -48,6 +48,16 @@ struct Shortcut: Codable, Equatable {
 
     static func isFunctionKey(_ keyCode: Int) -> Bool { fKeys[keyCode] != nil }
 
+    /// The modifiers as event flags, for checking which keys are still held.
+    var eventFlags: CGEventFlags {
+        var flags: CGEventFlags = []
+        if modifiers & UInt32(controlKey) != 0 { flags.insert(.maskControl) }
+        if modifiers & UInt32(optionKey) != 0 { flags.insert(.maskAlternate) }
+        if modifiers & UInt32(shiftKey) != 0 { flags.insert(.maskShift) }
+        if modifiers & UInt32(cmdKey) != 0 { flags.insert(.maskCommand) }
+        return flags
+    }
+
     private static let fKeys: [Int: String] = [
         kVK_F1: "F1", kVK_F2: "F2", kVK_F3: "F3", kVK_F4: "F4", kVK_F5: "F5", kVK_F6: "F6",
         kVK_F7: "F7", kVK_F8: "F8", kVK_F9: "F9", kVK_F10: "F10", kVK_F11: "F11", kVK_F12: "F12",

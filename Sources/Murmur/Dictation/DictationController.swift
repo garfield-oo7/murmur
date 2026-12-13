@@ -50,18 +50,21 @@ final class DictationController {
     @ObservationIgnored private var keyIsDown = false
     /// The app being dictated into, for the history.
     @ObservationIgnored private var targetApp: NSRunningApplication?
+    /// The shortcut's modifiers, which may still be down when the text is inserted.
+    @ObservationIgnored private var hotkeyModifiers: CGEventFlags = []
     @ObservationIgnored var onError: ((DictationError) -> Void)?
     private static let log = Logger(subsystem: "io.github.garfield-oo7.Murmur", category: "dictation")
 
     // MARK: Hotkey events
 
-    func keyDown() {
+    func keyDown(holding modifiers: CGEventFlags = []) {
         guard state == .idle else { return } // ignore presses while finalizing
         guard testAudio != nil || AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
             fail(.microphoneNotAllowed)
             return
         }
         keyIsDown = true
+        hotkeyModifiers = modifiers
         targetApp = NSWorkspace.shared.frontmostApplication
         startSession()
     }
@@ -174,13 +177,17 @@ final class DictationController {
                 } else if !text.isEmpty {
                     record(text, .notInserted, nil)
                 }
-                Sound.stop.play()
                 self.pill.finished()
+                if self.session === session { self.reset() }
+                // Pop once the clipboard holds what the user had copied again, unless the
+                // next dictation has started by then.
+                await TextInserter.pendingRestore?.value
+                if self.state == .idle { Sound.stop.play() }
             } catch {
                 record(text, .notInserted, error.localizedDescription)
                 if let error = error as? DictationError { self.fail(error) } else { self.fail(message: error.localizedDescription) }
+                if self.session === session { self.reset() }
             }
-            if self.session === session { self.reset() }
             // Pick up vocabulary edits for next time (no-op if unchanged).
             if TranscriptionEngine.Kind.current == .dictation {
                 await self.recognizer.prepare(vocabulary: .load())
@@ -216,7 +223,7 @@ final class DictationController {
 
     private func insert(_ text: String) async throws {
         do {
-            try await TextInserter.insert(text)
+            try await TextInserter.insert(text, holding: hotkeyModifiers)
         } catch TextInserter.Failure.notTrusted {
             throw DictationError.accessibilityNotAllowed
         }
