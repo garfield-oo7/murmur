@@ -56,9 +56,11 @@ final class DictationController {
     @ObservationIgnored private var hotkeyModifiers: CGEventFlags = []
     /// The live-text setting, read when a recording starts.
     @ObservationIgnored private var placement = LiveTextPlacement.off
-    /// Where the focused text field is.
-    @ObservationIgnored private var anchor = TextAnchor.unknown
-    /// Re-reads `anchor` until the recording ends.
+    /// The last read that answered whether the focused element is a password field. Live
+    /// text shows only from it. Nil after key-down, key-up or a focus change until a read
+    /// answers.
+    @ObservationIgnored private var confirmed: ConfirmedAnchor?
+    /// Re-reads `confirmed` until the recording ends.
     @ObservationIgnored private var anchorTask: Task<Void, Never>?
     /// The latest live text from the session.
     @ObservationIgnored private var liveCaption = (settled: "", pending: "")
@@ -114,7 +116,7 @@ final class DictationController {
         placement = .current
         // Above the waveform with no waveform shows nothing.
         if placement == .pill, !pill.isEnabled { placement = .off }
-        anchor = .unknown
+        confirmed = nil
         liveCaption = ("", "")
         // The last recording's panel may still be fading out.
         cursorCaption.hide()
@@ -164,6 +166,12 @@ final class DictationController {
         }
         state = .finalizing
         pill.transcribing()
+        // The final words show only once a read started now finds no password field.
+        if placement != .off {
+            confirmed = nil
+            showLiveText()
+            trackAnchor(of: session)
+        }
         let startTask = self.startTask
         let pressedAt = self.pressedAt
         Task {
@@ -252,35 +260,32 @@ final class DictationController {
 
     // MARK: Live text
 
-    /// Reads where the focused text field is at key-down and every 0.5 s until the text is
-    /// in, so the live text follows focus and hides in a password field.
+    /// Reads where the focused text field is now and every 0.5 s until the text is in, so the
+    /// live text follows focus and hides in a password field.
     private func trackAnchor(of session: DictationSession) {
         anchorTask?.cancel()
         let secureOnly = placement == .pill
         anchorTask = Task {
-            var anchorPID: pid_t?
             while !Task.isCancelled {
                 let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
                 let height = NSScreen.screens.first?.frame.height ?? 0
                 let read = await Task.detached {
                     pid.map { TextAnchor.resolve(pid: $0, primaryScreenHeight: height, secureOnly: secureOnly) }
-                        ?? TextAnchor.noField
+                        ?? TextAnchor.Read(anchor: .noField, element: nil)
                 }.value
                 guard !Task.isCancelled, self.session === session else { return }
                 guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
                     // Read from an app that has lost focus since: read the new one now.
-                    self.anchor = .unknown
+                    self.confirmed = nil
                     self.showLiveText()
                     continue
                 }
-                // A busy app keeps its last field rather than sending the text to the pill; one
-                // that hasn't answered yet gets the pill caption.
-                if read != .unknown {
-                    self.anchor = read
-                } else if pid != anchorPID || self.anchor == .unknown {
-                    self.anchor = .noField
+                if read.anchor != .unknown {
+                    self.confirmed = ConfirmedAnchor(pid: pid, element: read.element, anchor: read.anchor)
+                } else if self.confirmed?.covers(pid: pid, element: read.element) != true {
+                    // No answer, and not about the field already checked: it may be a password field.
+                    self.confirmed = nil
                 }
-                anchorPID = pid
                 self.showLiveText()
                 try? await Task.sleep(for: .milliseconds(500))
             }
@@ -289,11 +294,11 @@ final class DictationController {
 
     /// Shows the latest live text where the setting and the focused field allow: in the
     /// panel at the text cursor, in the pill's caption, or nowhere (setting off, a password
-    /// field, or the field not read yet).
+    /// field, or no read has confirmed the field isn't one).
     private func showLiveText() {
         let (settled, pending) = liveCaption
         // Checked on every update: a password field may have taken focus since the last read.
-        let anchor = IsSecureEventInputEnabled() ? .secure : self.anchor
+        let anchor = IsSecureEventInputEnabled() ? .secure : confirmed?.anchor ?? .unknown
         var inPill = false
         switch (placement, anchor) {
         case (.off, _), (_, .unknown), (_, .secure):
@@ -310,6 +315,7 @@ final class DictationController {
     private func stopLiveText() {
         anchorTask?.cancel()
         cursorCaption.hide()
+        pill.liveText(settled: "", pending: "")
     }
 
     // MARK: Helpers
@@ -364,6 +370,21 @@ final class DictationController {
             finalize en \(t.englishFinalize.map(ms) ?? "–", privacy: .public) hi \(t.hinglishFinalize.map(ms) ?? "–", privacy: .public), \
             release→text \(ms(t.releaseToText), privacy: .public)
             """)
+    }
+}
+
+/// A read that answered whether the focused element is a password field.
+private struct ConfirmedAnchor {
+    let pid: pid_t?
+    let element: AXUIElement?
+    let anchor: TextAnchor
+
+    /// Whether a read that got no answer may keep this anchor: the same app, and the same
+    /// element if the read got that far.
+    func covers(pid: pid_t?, element: AXUIElement?) -> Bool {
+        guard pid == self.pid else { return false }
+        guard let element else { return true }
+        return self.element.map { CFEqual($0, element) } ?? false
     }
 }
 
