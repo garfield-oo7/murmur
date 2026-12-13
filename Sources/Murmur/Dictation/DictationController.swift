@@ -1,6 +1,7 @@
 import MurmurCore
 import AppKit
 import AVFoundation
+import Carbon.HIToolbox
 import os
 
 /// Hold-to-talk state machine: idle → starting → listening → finalizing → idle.
@@ -35,6 +36,7 @@ final class DictationController {
     /// Analyzer with the vocabulary compiled in, reused across dictations.
     @ObservationIgnored let recognizer = PersistentRecognizer()
     @ObservationIgnored let pill: FlowPill
+    @ObservationIgnored let cursorCaption = CursorCaption()
     let history = DictationHistory()
 
     init() {
@@ -52,6 +54,14 @@ final class DictationController {
     @ObservationIgnored private var targetApp: NSRunningApplication?
     /// The shortcut's modifiers, which may still be down when the text is inserted.
     @ObservationIgnored private var hotkeyModifiers: CGEventFlags = []
+    /// The live-text setting, read when a recording starts.
+    @ObservationIgnored private var placement = LiveTextPlacement.off
+    /// Where the focused text field is: nil until the first read for this recording.
+    @ObservationIgnored private var anchor: TextAnchor?
+    /// Re-reads `anchor` while the key is held.
+    @ObservationIgnored private var anchorTask: Task<Void, Never>?
+    /// The latest live text from the session.
+    @ObservationIgnored private var liveCaption = (settled: "", pending: "")
     @ObservationIgnored var onError: ((DictationError) -> Void)?
     private static let log = Logger(subsystem: "io.github.garfield-oo7.Murmur", category: "dictation")
 
@@ -76,6 +86,7 @@ final class DictationController {
         isRestarting = true
         session = nil
         pill.listening() // clears the caption; bars wait for the new mic start
+        stopLiveText()
         let oldStart = startTask
         Task {
             _ = await oldStart?.value
@@ -100,15 +111,22 @@ final class DictationController {
 
         let session = DictationSession(pressedAt: pressedAt, recognizer: recognizer, meter: meter, testAudio: testAudio)
         self.session = session
-        // The mic needs ~0.25 s to deliver audio; the sound and the bars coming alive
-        // mean "go ahead and speak".
-        if pill.isShowingLiveText || logsTranscripts {
+        placement = .current
+        anchor = nil
+        liveCaption = ("", "")
+        if placement != .off || logsTranscripts {
             session.onLiveText = { [weak self, weak session] settled, pending in
                 guard let self, let session, self.session === session else { return }
-                self.pill.liveText(settled: settled, pending: pending)
+                // The final text comes after release, when the anchor is no longer re-read.
+                if self.state == .finalizing, IsSecureEventInputEnabled() { self.anchor = .secure }
+                self.liveCaption = (settled, pending)
+                self.showLiveText()
                 if self.logsTranscripts { Self.log.notice("live: \(settled, privacy: .public) [\(pending, privacy: .public)]") }
             }
         }
+        if placement != .off { trackAnchor(of: session) }
+        // The mic needs ~0.25 s to deliver audio; the sound and the bars coming alive
+        // mean "go ahead and speak".
         session.onMicLive = { [weak self, weak session] in
             guard let self, let session, self.session === session, self.state != .idle else { return }
             Sound.start.play()
@@ -141,6 +159,7 @@ final class DictationController {
             return
         }
         state = .finalizing
+        anchorTask?.cancel()
         pill.transcribing()
         let startTask = self.startTask
         Task {
@@ -179,6 +198,7 @@ final class DictationController {
                     record(text, .notInserted, nil)
                 }
                 self.pill.finished()
+                self.cursorCaption.finished()
                 if self.session === session { self.reset() }
                 // Pop once the clipboard holds what the user had copied again, unless the
                 // next dictation has started by then.
@@ -206,6 +226,7 @@ final class DictationController {
         }
         guard let session, state != .idle else { return }
         reset()
+        stopLiveText()
         if quietly {
             pill.finished()
         } else {
@@ -218,6 +239,52 @@ final class DictationController {
             _ = await startTask?.value
             await session.cancel()
         }
+    }
+
+    // MARK: Live text
+
+    /// Reads where the focused text field is at key-down and every 0.5 s until release, so
+    /// the live text follows focus and hides at once in a password field.
+    private func trackAnchor(of session: DictationSession) {
+        anchorTask?.cancel()
+        let enablingAccessibility = placement == .cursor
+        anchorTask = Task {
+            while !Task.isCancelled {
+                let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+                let height = NSScreen.screens.first?.frame.height ?? 0
+                let anchor = await Task.detached {
+                    pid.map { TextAnchor.resolve(pid: $0, primaryScreenHeight: height, enablingAccessibility: enablingAccessibility) }
+                        ?? TextAnchor.none
+                }.value
+                guard !Task.isCancelled, self.session === session else { return }
+                self.anchor = anchor
+                self.showLiveText()
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+        }
+    }
+
+    /// Shows the latest live text where the setting and the focused field allow: in the
+    /// panel at the text cursor, in the pill's caption, or nowhere (setting off, a password
+    /// field, or the field not read yet).
+    private func showLiveText() {
+        let (settled, pending) = liveCaption
+        var inPill = false
+        switch (placement, anchor) {
+        case (.off, _), (_, nil), (_, .secure?):
+            cursorCaption.hide()
+        case (.pill, _), (.cursor, .some(.none)):
+            cursorCaption.hide()
+            inPill = true
+        case (.cursor, let field?):
+            cursorCaption.show(settled: settled, pending: pending, at: field)
+        }
+        pill.liveText(settled: inPill ? settled : "", pending: inPill ? pending : "")
+    }
+
+    private func stopLiveText() {
+        anchorTask?.cancel()
+        cursorCaption.hide()
     }
 
     // MARK: Helpers
@@ -250,6 +317,7 @@ final class DictationController {
     }
 
     private func fail(message: String) {
+        stopLiveText()
         lastError = message
         Sound.cancel.play()
         pill.failed()

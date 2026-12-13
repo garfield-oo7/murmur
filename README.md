@@ -41,7 +41,12 @@ It quits Murmur, removes the login item, the app, its settings, your vocabulary 
 - Murmur pastes through the clipboard and puts back what you had copied. The dictation is marked as temporary, so clipboard managers that follow the nspasteboard.org convention skip it. If an app doesn't like pasting, switch **Insert text by** in Settings.
 - Password fields (and Terminal with Secure Keyboard Entry) block typed input on purpose. Murmur then leaves the text in its menu.
 - While you hold the shortcut, a small **waveform pill** at the bottom of the screen shows Murmur is listening. Its bars follow your voice, then shimmer while the text is produced. It never takes focus from your app.
-- **Live text:** while you speak, a caption above the pill shows the last two lines of what Murmur hears, about half a second behind your voice, with your vocabulary already applied. Words that are still a guess are slightly dimmed. Nothing is typed until you let go. Turn it off with **Settings → Show words as you speak**.
+- **Live text:** while you speak, Murmur shows what it hears about half a second behind your voice, with your vocabulary already applied. Settled words are in normal text and words that are still a guess are gray. Nothing is typed until you let go, and then the text is pasted once, so one undo removes it and Esc leaves the field as it was. Choose where it shows with **Settings → Show words as you speak**:
+  - **Near the text cursor** (default): a small panel just below the line you're typing on, or above the text field when Murmur can't find the cursor. It follows the system's light or dark look. Where Murmur can't find a text field (most terminals, for example), the caption above the waveform shows instead.
+  - **Above the waveform**: the last two lines in a dark caption above the pill.
+  - **Off**: no live text.
+
+  Murmur finds the text field through the Accessibility API. Electron apps like T3 Code and Slack only share their text fields after Murmur turns on their accessibility support, which costs the app some memory and CPU while it runs. In a password field, or while secure input is on, no words show anywhere.
 - **⌫ (Delete)** while holding starts over: what you've said so far is thrown away, and after the *tink* you continue from scratch without letting go.
 - **Esc** while holding cancels (the pill shakes). A very short tap does nothing.
 - **Vocabulary:** Murmur knows about 240 names taken from real dictations (projects, coding agents, models, dev stack, Balatro) from `Resources/Vocabulary.txt`, and spells them exactly: "tail scale" → Tailscale, "touch desk" → TouchDeck, "soul 6.1" → Sol 6.1. The list is built from the dictation history, so add a term once it shows up there. Add your own with **Settings → Edit My Vocabulary…** (same format; the changes apply after your next dictation).
@@ -142,7 +147,7 @@ echo "open a board request" | .build/debug/Murmur --canonicalize --user-vocabula
 - `Sources/Murmur/`: the menu bar app
   - `App/`: entry point, menu, settings, setup window, command-line options
   - `Dictation/`: mic capture, the speech recognizer and the hold-to-talk session
-  - `Pill/`: the waveform pill
+  - `Pill/`: the waveform pill and the live-text panel at the text cursor
   - `System/`: hotkey, permissions, text insertion, login item, speech model
 - `Sources/MurmurCore/`: vocabulary, spoken-syntax rules, live-transcript merging and the history file format (pure Swift, unit-tested)
 - `Tests/MurmurCoreTests/`: tests for MurmurCore

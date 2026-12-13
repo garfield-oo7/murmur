@@ -14,7 +14,6 @@ final class FlowPill {
     }
 
     static let enabledKey = "showPill"
-    static let liveTextKey = "showLiveText"
 
     enum Position: String, CaseIterable, Identifiable {
         case bottom, center
@@ -45,13 +44,6 @@ final class FlowPill {
         UserDefaults.standard.object(forKey: Self.enabledKey) as? Bool ?? true
     }
 
-    private var showsLiveText: Bool {
-        UserDefaults.standard.object(forKey: Self.liveTextKey) as? Bool ?? true
-    }
-
-    /// Whether the pill is configured to display live text while dictating.
-    var isShowingLiveText: Bool { isEnabled && showsLiveText }
-
     // MARK: Events from the dictation controller
 
     func listening() {
@@ -62,7 +54,7 @@ final class FlowPill {
     }
 
     func liveText(settled: String, pending: String) {
-        guard showsLiveText, phase == .listening(live: true) || phase == .transcribing else { return }
+        guard phase == .listening(live: true) || phase == .transcribing else { return }
         caption = settled.isEmpty && pending.isEmpty ? nil : (settled, pending)
     }
 
@@ -177,6 +169,7 @@ private struct PillView: View {
         VStack(spacing: 8) {
             if isVisible, let caption = pill.caption {
                 CaptionView(settled: caption.settled, pending: caption.pending)
+                    .environment(\.colorScheme, .dark)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
             bars
@@ -259,41 +252,46 @@ private struct PillView: View {
     }
 }
 
-/// The last couple of lines of what you've said: settled words in white, the
-/// recognizer's current guess dimmed.
-private struct CaptionView: View {
+/// The last lines of what you've said: settled words, then the recognizer's current
+/// guess dimmed. Above the pill it is white on dark (the pill sets a dark color scheme);
+/// next to the text cursor it follows the system appearance.
+struct CaptionView: View {
+    enum Palette { case pill, system }
+
     let settled: String
     let pending: String
-
-    /// About two lines at this width; older words scroll off the front.
-    private static let maxCharacters = 130
+    var lines = 2
+    /// About `lines` lines at `width`; older words scroll off the front.
+    var maxCharacters = 130
+    var width: CGFloat = 480
+    var palette = Palette.pill
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
         Text(attributed)
             .font(.system(size: 13, weight: .medium))
-            .lineLimit(2, reservesSpace: false)
+            .lineLimit(lines, reservesSpace: false)
             .truncationMode(.head)
             .multilineTextAlignment(.leading)
-            .frame(maxWidth: 480, alignment: .leading)
+            .frame(maxWidth: width, alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 14)
             .padding(.vertical, 9)
             .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(.ultraThinMaterial)
-                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.black.opacity(0.72)))
-                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(.white.opacity(0.14), lineWidth: 0.5))
-                    .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
+                shape
+                    .fill(palette == .pill ? .ultraThinMaterial : .regularMaterial)
+                    .overlay(shape.fill(.black.opacity(palette == .pill ? 0.72 : 0)))
+                    .overlay(shape.strokeBorder(palette == .pill ? .white.opacity(0.14) : Color(nsColor: .separatorColor),
+                                                lineWidth: 0.5))
+                    .shadow(color: .black.opacity(palette == .pill ? 0.35 : 0.2), radius: 8, y: 3)
             )
-            .environment(\.colorScheme, .dark)
     }
 
     private var attributed: AttributedString {
         var (settled, pending) = (settled, pending.trimmingCharacters(in: .whitespaces))
         if !settled.isEmpty, !pending.isEmpty, settled.last?.isWhitespace == false { settled += " " }
         // Keep the tail, cutting at a word boundary.
-        let overflow = settled.count + pending.count - Self.maxCharacters
+        let overflow = settled.count + pending.count - maxCharacters
         if overflow > 0 {
             if overflow < settled.count {
                 var tail = settled.dropFirst(overflow)
@@ -301,13 +299,13 @@ private struct CaptionView: View {
                 settled = "…" + tail
             } else {
                 settled = ""
-                pending = "…" + pending.suffix(Self.maxCharacters)
+                pending = "…" + pending.suffix(maxCharacters)
             }
         }
         var text = AttributedString(settled)
-        text.foregroundColor = .white
+        text.foregroundColor = palette == .pill ? .white : .primary
         var guess = AttributedString(pending)
-        guess.foregroundColor = .white.opacity(0.78)
+        guess.foregroundColor = palette == .pill ? .white.opacity(0.78) : Color(nsColor: .tertiaryLabelColor)
         text.append(guess)
         return text
     }

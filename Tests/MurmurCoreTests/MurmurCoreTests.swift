@@ -520,3 +520,33 @@ private let vocabulary = Vocabulary(text: """
         #expect(fused.recognition(through: .nan).text == "")
     }
 }
+
+@Suite struct CaretPanelLayoutTests {
+    private let screen = CGRect(x: 0, y: 0, width: 1800, height: 1140)
+
+    @Test func accessibilityRectsFlipToAppKit() {
+        // T3 Code's composer as the Accessibility API reported it, on a 1169 pt tall screen.
+        let rect = CaretPanelLayout.appKitRect(fromAccessibility: CGRect(x: 653, y: 1039, width: 778, height: 59),
+                                               primaryScreenHeight: 1169)
+        #expect(rect == CGRect(x: 653, y: 71, width: 778, height: 59))
+    }
+
+    @Test func goesBelowTheCaretLineWhenItFitsElseAbove() {
+        let field = CGRect(x: 100, y: 60, width: 500, height: 600)
+        let middle = CaretPanelLayout.frame(caret: CGRect(x: 300, y: 500, width: 1, height: 16), field: field,
+                                            height: 84, screen: screen)
+        #expect(middle.below && middle.frame == CGRect(x: 100, y: 412, width: 500, height: 84))
+        let low = CaretPanelLayout.frame(caret: CGRect(x: 300, y: 80, width: 1, height: 16), field: field,
+                                         height: 84, screen: screen)
+        #expect(!low.below && low.frame.minY == 100)
+    }
+
+    @Test func goesAboveAFieldWhenItFitsElseBelow() {
+        let composer = CaretPanelLayout.frame(caret: nil, field: CGRect(x: 653, y: 71, width: 778, height: 59),
+                                              height: 84, screen: screen)
+        #expect(!composer.below && composer.frame == CGRect(x: 653, y: 134, width: 640, height: 84))
+        let top = CaretPanelLayout.frame(caret: nil, field: CGRect(x: 1700, y: 1100, width: 80, height: 30),
+                                         height: 84, screen: screen)
+        #expect(top.below && top.frame == CGRect(x: 1480, y: 1012, width: 320, height: 84))
+    }
+}
