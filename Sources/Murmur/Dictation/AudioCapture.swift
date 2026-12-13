@@ -235,7 +235,8 @@ nonisolated final class FileSource: AudioSource, @unchecked Sendable {
     let name = "file"
     private let module: any SpeechModule
     private let url: URL
-    private var forward: Task<Void, Never>?
+    /// Ends once the whole file has been handed over.
+    private(set) var forward: Task<Void, Never>?
 
     init(module: any SpeechModule, url: URL) {
         self.module = module

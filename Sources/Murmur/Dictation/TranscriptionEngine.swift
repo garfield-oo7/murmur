@@ -116,7 +116,9 @@ enum TranscriptionEngine {
                                               start: range.start.seconds, end: range.end.seconds))
             }
             words += settled
-            onSettled(settled, max(result.range.end, result.resultsFinalizationTime).seconds)
+            // An invalid or indefinite time sorts above every number; skip it.
+            let through = [result.range.end, result.resultsFinalizationTime].filter(\.isNumeric).map(\.seconds).max()
+            onSettled(settled, through ?? 0)
         }
         return words
     }
@@ -143,7 +145,8 @@ enum TranscriptionEngine {
                     var words: [RecognizedWord] = []
                     for run in text.runs {
                         let part = String(text[run.range].characters)
-                        if let time = run.audioTimeRange, part.contains(where: { $0.isLetter || $0.isNumber }) {
+                        if let time = run.audioTimeRange, time.start.isNumeric, time.end.isNumeric,
+                           part.contains(where: { $0.isLetter || $0.isNumber }) {
                             words.append(RecognizedWord(text: part, confidence: 0, start: time.start.seconds, end: time.end.seconds))
                         } else if !words.isEmpty {
                             words[words.count - 1].text += part

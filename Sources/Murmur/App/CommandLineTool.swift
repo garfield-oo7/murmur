@@ -147,8 +147,7 @@ enum CommandLineTool {
         if options.translate && kind != .mixed { usageError("--translate requires --engine hinglish") }
         for file in options.files {
             if kind == .mixed, options.realtime {
-                guard !options.translate else { usageError("--realtime doesn't support --translate") }
-                try await transcribeLive(file, kind: kind, options: options)
+                try await transcribeLive(file, kind: kind, vocabulary: vocabulary, options: options)
                 continue
             }
             if kind == .mixed {
@@ -233,13 +232,14 @@ enum CommandLineTool {
     }
 
     /// A whole dictation session fed from the file at speaking speed, released when the audio ends.
-    private static func transcribeLive(_ file: String, kind: TranscriptionEngine.Kind, options: Options) async throws {
+    private static func transcribeLive(_ file: String, kind: TranscriptionEngine.Kind, vocabulary: Vocabulary,
+                                       options: Options) async throws {
         var caption = ("", "")
-        let session = DictationSession(pressedAt: .now, engine: kind, testAudio: URL(filePath: file))
+        let session = DictationSession(pressedAt: .now, engine: kind, vocabulary: vocabulary,
+                                       translatesHindi: options.translate, testAudio: URL(filePath: file))
         session.onLiveText = { caption = ($0, $1) }
         try await session.start()
-        let audio = try AVAudioFile(forReading: URL(filePath: file))
-        try await Task.sleep(for: .seconds(Double(audio.length) / audio.processingFormat.sampleRate + 0.2))
+        await session.testAudioEnded()
         let atRelease = caption
         let text = try await session.finish()
         try printResult(file: file, raw: session.heard, text: text, kind: kind, options: options, clock: nil,

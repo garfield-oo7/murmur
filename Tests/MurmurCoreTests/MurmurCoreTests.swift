@@ -397,57 +397,100 @@ private let vocabulary = Vocabulary(text: """
         RecognizedWord(text: text, confidence: confidence, start: start, end: end)
     }
 
-    private func segment(_ start: Double, _ end: Double, _ text: String, words: [RecognizedWord] = []) -> LiveTranscript.Segment {
+    private func segment(_ start: Double, _ end: Double, _ text: String, words: [RecognizedWord] = [],
+                         final: Bool = false) -> LiveTranscript.Segment {
         LiveTranscript.Segment(range: CMTimeRange(start: CMTime(seconds: start, preferredTimescale: 1000),
                                                   end: CMTime(seconds: end, preferredTimescale: 1000)),
-                               text: text, isFinal: false, words: words)
+                               text: text, isFinal: final, words: words)
     }
 
     @Test func confirmedTextSettlesAndGuessesStayPending() {
-        let caption = LiveCaption.split(confirmed: "I connected over it.", tail: " and then", vocabulary: vocabulary)
-        #expect(caption == ("I connected over it.", "and then"))
+        var caption = LiveCaption(vocabulary: vocabulary)
+        #expect(caption.split(confirmed: " I connected over it. ", tail: " and then") == ("I connected over it.", "and then"))
+        // A recognizer's own guess is shown as it is, even where it repeats a word.
+        #expect(caption.split(confirmed: "by itself.", tail: "itself. Use") == ("by itself.", "itself. Use"))
+        #expect(caption.split(confirmed: "for December", tail: ". Open") == ("for", "December. Open"))
     }
 
     @Test func vocabularyFixesRunOnceAcrossTheBoundary() {
         // "tail" is settled and "scale" is still a guess: the caption shows the fixed phrase, pending.
-        let caption = LiveCaption.split(confirmed: "I connected over tail", tail: "scale today", vocabulary: vocabulary)
-        #expect(caption == ("I connected over", "Tailscale today"))
-        #expect(caption.settled + " " + caption.pending == vocabulary.canonicalize("I connected over tail scale today"))
-    }
-
-    @Test func guessesDoNotRepeatTheEndOfTheSettledText() {
-        #expect(LiveCaption.split(confirmed: "let the model learn by itself.", tail: "itself. Use the", vocabulary: vocabulary)
-            == ("let the model learn by itself.", "Use the"))
-        #expect(LiveCaption.split(confirmed: "for December.", tail: ". open the file", vocabulary: vocabulary)
-            == ("for December.", "open the file"))
+        var caption = LiveCaption(vocabulary: vocabulary)
+        let split = caption.split(confirmed: "I connected over tail", tail: "scale today")
+        #expect(split == ("I connected over", "Tailscale today"))
+        #expect(split.settled + " " + split.pending == vocabulary.canonicalize("I connected over tail scale today"))
     }
 
     @Test func aFullySettledCaptionIsTheFinalText() {
+        var caption = LiveCaption(vocabulary: vocabulary)
         let heard = "open claw.md and cube control"
-        #expect(LiveCaption.split(confirmed: heard, tail: "", vocabulary: vocabulary) == (vocabulary.canonicalize(heard), ""))
-        #expect(LiveCaption.split(confirmed: "", tail: "", vocabulary: vocabulary) == ("", ""))
-        #expect(LiveCaption.split(confirmed: "", tail: "just guessing", vocabulary: vocabulary) == ("", "just guessing"))
+        #expect(caption.split(confirmed: heard, tail: "") == (vocabulary.canonicalize(heard), ""))
+        #expect(caption.split(confirmed: "", tail: "") == ("", ""))
+        #expect(caption.split(confirmed: "", tail: "just guessing") == ("", "just guessing"))
     }
 
     @Test func guessesAfterASettledTimeDropWhatIsAlreadySettled() {
+        // Spaces and punctuation stay with the word before them, as the recognizer reports them.
         var t = LiveTranscript()
-        t.add(segment(0, 2, "Hello there.", words: [w("Hello", 0, 0.5), w(" there.", 0.6, 2)]))
-        t.add(segment(2, 4, " How are you", words: [w(" How", 2, 2.5), w(" are", 2.5, 3.2), w(" you", 3.2, 4)]))
-        #expect(t.text(after: 0) == "Hello there. How are you")
-        #expect(t.text(after: 1.2) == "there. How are you")
+        t.add(segment(0, 2, "Hello there. ", words: [w("Hello ", 0, 0.5), w("there. ", 0.6, 2)]))
+        t.add(segment(2, 4, "How are you", words: [w("How ", 2, 2.5), w("are ", 2.5, 3.2), w("you", 3.2, 4)]))
+        #expect(t.text(after: 0, following: "") == "Hello there. How are you")
+        #expect(t.text(after: 1.2, following: "") == "there. How are you")
         // A word straddling the settled time counts after it when most of it is.
-        #expect(t.text(after: 2.8) == "are you")
-        #expect(t.text(after: 3) == "you")
-        #expect(t.text(after: 4) == "")
+        #expect(t.text(after: 2.7, following: "") == "are you")
+        #expect(t.text(after: 3, following: "") == "you")
+        #expect(t.text(after: 4, following: "") == "")
+        // Timed words that repeat the settled text's last word are dropped once.
+        #expect(t.text(after: 2, following: "I said hello.") == "How are you")
+        #expect(t.text(after: 2.1, following: "and how") == "are you")
     }
 
-    @Test func guessesWithoutWordTimesAreSplitEvenly() {
+    @Test func aGuessWithOneTimeSpanIsCutWhereItMatchesTheSettledText() {
+        let guess = "the scale make the chart move, finish the draft with the box scale he"
+        let settled = "The menu scale make the chart move, finish the draft with the work scale."
         var t = LiveTranscript()
-        t.add(segment(0, 4, "one two three four"))
-        #expect(t.text(after: 2) == "three four")
-        // A guess can report one span for all its words.
-        t.add(segment(0, 4, " one two three four five", words: [w(" one two three four five", 0, 5)]))
-        #expect(t.text(after: 3) == "four five")
+        t.add(segment(28.8, 34.44, guess, words: [w(guess, 28.8, 34.44)]))
+        #expect(t.text(after: 32.58, following: settled) == "he")
+        t.add(segment(28.8, 35.04, guess + " told a joke", words: [w(guess + " told a joke", 28.8, 35.04)]))
+        #expect(t.text(after: 32.58, following: settled) == "he told a joke")
+
+        // The recognizers often disagree on the last words before the cut.
+        let link = "link it onto detail? Is this part of the"
+        var other = LiveTranscript()
+        other.add(segment(10, 14, link, words: [w(link, 10, 14)]))
+        #expect(other.text(after: 11, following: "open a request for this and link it on GitHub?") == "Is this part of the")
+
+        // Time alone would also drop "five six", which isn't settled yet.
+        var early = LiveTranscript()
+        early.add(segment(0, 4, "one two three four five six seven eight", words: [w("one two three four five six seven eight", 0, 4)]))
+        #expect(early.text(after: 3, following: "one two three four") == "five six seven eight")
+        // With nothing to match, the words are assumed evenly spaced.
+        #expect(early.text(after: 3, following: "alpha beta") == "seven eight")
+        // A few shared words far from where time puts the cut aren't enough.
+        var late = LiveTranscript()
+        late.add(segment(0, 3, "and then close the file please", words: [w("and then close the file please", 0, 3)]))
+        #expect(late.text(after: 0.5, following: "please go and open the file") == "then close the file please")
+        #expect(early.text(after: 3, following: "") == "seven eight")
+    }
+
+    @Test func punctuationSegmentsJoinTheWordBefore() {
+        var t = LiveTranscript()
+        t.add(segment(0, 1, "for December", words: [w("for ", 0, 0.4), w("December", 0.4, 1)], final: true))
+        t.add(segment(1, 1.2, ".", final: true))
+        t.add(segment(1.2, 2, " open the file"))
+        #expect(t.text(after: 0, following: "") == "for December. open the file")
+        // Punctuation that ends the settled text isn't repeated.
+        #expect(t.text(after: 1, following: "for December") == "open the file")
+    }
+
+    @Test func missingTimesNeverCrash() {
+        var t = LiveTranscript()
+        t.add(segment(0, 1, "Hello there", words: [w("Hello ", .nan, .nan), w("there", 0.5, .infinity)], final: true))
+        #expect(t.text(after: .nan, following: "") == "Hello there")
+        #expect(t.text(after: 0.7, following: "") == "Hello there")
+        #expect(t.settledThrough == 1)
+        t.add(LiveTranscript.Segment(range: CMTimeRange(start: CMTime(seconds: 1, preferredTimescale: 1000), end: .invalid),
+                                     text: " again", isFinal: true))
+        #expect(t.settledThrough == 1)
     }
 
     @Test func fusedCaptionSettlesOnlyWhatBothRecognizersHaveHeard() {
@@ -461,8 +504,6 @@ private let vocabulary = Vocabulary(text: """
         fused.hinglish.add([w("dekh", 1.5, 1.9, 0.95)], through: 2.0)
         fused.english.finish()
         fused.hinglish.finish()
-        let final = WordFusion.fuse(fused.english.words, fused.hinglish.words)
-        #expect(fused.recognition(through: fused.settledThrough).text == final.text)
-        #expect(fused.recognition().text == final.text)
+        #expect(fused.recognition(through: fused.settledThrough).text == "mujhe meeting dekh")
     }
 }

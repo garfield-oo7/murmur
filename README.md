@@ -51,7 +51,7 @@ It quits Murmur, removes the login item, the app, its settings, your vocabulary 
 - Murmur **opens at login** (turn it off in Settings, or in System Settings → General → Login Items).
 - **Microphone** in the menu: switch mics without opening Settings. Pick **System Default** to follow the input chosen in Control Center, System Settings or another app like TouchDeck.
 - **Settings…** lets you change the shortcut, microphone, recognition, text insertion, sounds, and waveform. Automatic microphone selection prefers a wired headset, then the built-in mic. It skips AirPods so they stay out of call mode.
-- Under **Recognition**, choose **Transcription** (default), **Dictation** for vocabulary hints, or **English + Hinglish** for English, Hindi, and mixed speech. Murmur uses nearby words to choose between the two recognizers and writes Hindi in Latin script. Live captions still use the English recognizer.
+- Under **Recognition**, choose **Transcription** (default), **Dictation** for vocabulary hints, or **English + Hinglish** for English, Hindi, and mixed speech. Murmur uses nearby words to choose between the two recognizers and writes Hindi in Latin script. The live caption shows that same choice once both recognizers have settled a stretch, so it ends on the text that gets typed; only the newest, dimmed words come from a faster English-only guess.
 - With **English + Hinglish**, turn on **Type Hindi as English** to translate detected Hindi on this Mac before vocabulary fixes. It starts off. If the Hindi or English translation pack is missing or translation fails, Murmur keeps the original words. History keeps the original transcript and the text you typed.
 
 ## Weekly tune
