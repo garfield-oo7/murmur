@@ -379,11 +379,10 @@ private struct ConfirmedAnchor {
     let element: AXUIElement?
     let anchor: TextAnchor
 
-    /// Whether a read that got no answer may keep this anchor: the same app, and the same
-    /// element if the read got that far.
+    /// Whether a read that got no answer may keep this anchor: the same app and the same
+    /// element. A read that couldn't name the element may be about a password field.
     func covers(pid: pid_t?, element: AXUIElement?) -> Bool {
-        guard pid == self.pid else { return false }
-        guard let element else { return true }
+        guard pid == self.pid, let element else { return false }
         return self.element.map { CFEqual($0, element) } ?? false
     }
 }

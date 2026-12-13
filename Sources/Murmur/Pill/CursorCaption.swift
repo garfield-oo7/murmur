@@ -119,7 +119,7 @@ private struct CursorCaptionView: View {
     var body: some View {
         GeometryReader { proxy in
             if let caption = model.caption {
-                let width = proxy.size.width - Self.horizontalPadding
+                let width = max(0, proxy.size.width - Self.horizontalPadding)
                 CaptionView(settled: caption.settled, pending: caption.pending, lines: 3,
                             maxCharacters: 3 * Int(width / Self.averageCharacterWidth),
                             width: width, palette: .system)

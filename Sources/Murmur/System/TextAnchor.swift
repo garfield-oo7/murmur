@@ -14,8 +14,8 @@ nonisolated enum TextAnchor: Equatable, Sendable {
     case secure
     /// No text field found, or not looked for (`secureOnly`).
     case noField
-    /// Not read yet, or the app didn't answer in time whether the focused element is a
-    /// password field.
+    /// Not read yet, or the read couldn't tell which element has focus, whether it is a
+    /// password field, or (for an element that isn't one) where it is.
     case unknown
 
     /// One read: the anchor, and the focused element if the app named it.
@@ -28,9 +28,11 @@ nonisolated enum TextAnchor: Equatable, Sendable {
     /// call waits at most 0.25 s, so run it off the main actor. With `secureOnly`, it only
     /// tells a password field from anything else.
     ///
-    /// Only the reads that decide whether it is a password field (the focused element and its
-    /// subrole) can end in `.unknown`. A failed geometry read only means less is known: no
-    /// caret falls back to the field, and no position or size means no field.
+    /// A read that fails without saying there is no focused element or no subrole ends in
+    /// `.unknown` with no element, since it may be a password field. A timeout on the subrole,
+    /// or on the position, size or role of an element that isn't a password field, ends in
+    /// `.unknown` with the element, so a field already checked keeps its anchor. A failed
+    /// caret read falls back to the field.
     ///
     /// Electron apps (T3 Code, Slack) build their accessibility tree only for assistive
     /// apps. Unless `secureOnly`, an app that reports no focused element is asked to build it
@@ -46,30 +48,33 @@ nonisolated enum TextAnchor: Equatable, Sendable {
                AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue) != .cannotComplete {
                 accessibilityRequested.withLock { _ = $0.insert(pid) }
             }
-            return Read(anchor: focusedResult == .cannotComplete ? .unknown : .noField, element: nil)
+            let noFocus = [.success, .noValue, .attributeUnsupported].contains(focusedResult)
+            return Read(anchor: noFocus ? .noField : .unknown, element: nil)
         }
         let element = focused as! AXUIElement
         AXUIElementSetMessagingTimeout(element, 0.25)
         var subrole: CFTypeRef?
         switch AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subrole) {
-        case .cannotComplete: return Read(anchor: .unknown, element: element)
         case .success where subrole as? String == kAXSecureTextFieldSubrole: return Read(anchor: .secure, element: element)
-        default: break
+        case .success, .noValue, .attributeUnsupported: break
+        case .cannotComplete: return Read(anchor: .unknown, element: element)
+        default: return Read(anchor: .unknown, element: nil)
         }
         if secureOnly { return Read(anchor: .noField, element: element) }
-        return Read(anchor: geometry(of: element, primaryScreenHeight: primaryScreenHeight), element: element)
+        let anchor = (try? geometry(of: element, primaryScreenHeight: primaryScreenHeight)) ?? .unknown
+        return Read(anchor: anchor, element: element)
     }
 
-    private static func geometry(of element: AXUIElement, primaryScreenHeight: CGFloat) -> TextAnchor {
-        guard let origin = value(attribute(kAXPositionAttribute, of: element), .cgPoint, CGPoint.zero),
-              let size = value(attribute(kAXSizeAttribute, of: element), .cgSize, CGSize.zero),
+    private static func geometry(of element: AXUIElement, primaryScreenHeight: CGFloat) throws -> TextAnchor {
+        guard let origin = value(try attribute(kAXPositionAttribute, of: element), .cgPoint, CGPoint.zero),
+              let size = value(try attribute(kAXSizeAttribute, of: element), .cgSize, CGSize.zero),
               size.width > 0, size.height > 0 else { return .noField }
         let field = CGRect(origin: origin, size: size)
         func appKit(_ rect: CGRect) -> CGRect {
             CaretPanelLayout.appKitRect(fromAccessibility: rect, primaryScreenHeight: primaryScreenHeight)
         }
 
-        if var range = value(attribute(kAXSelectedTextRangeAttribute, of: element), .cfRange, CFRange()) {
+        if var range = value(try? attribute(kAXSelectedTextRangeAttribute, of: element), .cfRange, CFRange()) {
             // At an empty caret, the character before it: Chromium returns no height for an
             // empty range.
             if range.length == 0, range.location > 0 { range = CFRange(location: range.location - 1, length: 1) }
@@ -82,13 +87,13 @@ nonisolated enum TextAnchor: Equatable, Sendable {
                 return .caret(appKit(caret), field: appKit(field))
             }
         }
-        return isTextInput(element) ? .field(appKit(field)) : .noField
+        return try isTextInput(element) ? .field(appKit(field)) : .noField
     }
 
     private static let accessibilityRequested = Mutex<Set<pid_t>>([])
 
-    private static func isTextInput(_ element: AXUIElement) -> Bool {
-        guard let role = attribute(kAXRoleAttribute, of: element) as? String else { return false }
+    private static func isTextInput(_ element: AXUIElement) throws -> Bool {
+        guard let role = try attribute(kAXRoleAttribute, of: element) as? String else { return false }
         if [kAXTextAreaRole, kAXTextFieldRole, kAXComboBoxRole].contains(role) { return true }
         // An editable web page (contenteditable body or designMode).
         var settable: DarwinBoolean = false
@@ -97,10 +102,17 @@ nonisolated enum TextAnchor: Equatable, Sendable {
             && settable.boolValue
     }
 
-    /// The attribute's value, or nil if the read failed for any reason.
-    private static func attribute(_ name: String, of element: AXUIElement) -> CFTypeRef? {
+    private struct NoAnswer: Error {}
+
+    /// The attribute's value, or nil if the read failed. Throws `NoAnswer` if the app didn't
+    /// answer in time.
+    private static func attribute(_ name: String, of element: AXUIElement) throws -> CFTypeRef? {
         var value: CFTypeRef?
-        return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value : nil
+        switch AXUIElementCopyAttributeValue(element, name as CFString, &value) {
+        case .success: return value
+        case .cannotComplete: throw NoAnswer()
+        default: return nil
+        }
     }
 
     private static func value<T: BitwiseCopyable>(_ ref: CFTypeRef?, _ type: AXValueType, _ initial: T) -> T? {
