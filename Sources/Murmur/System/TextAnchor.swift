@@ -114,7 +114,7 @@ nonisolated enum TextAnchor: Equatable, Sendable {
             defer { last = message }
             return last != message
         }
-        if changed { log.info("anchor: \(message, privacy: .public)") }
+        if changed { log.notice("anchor: \(message, privacy: .public)") }
     }
 
     private static let lastNote = Mutex("")
