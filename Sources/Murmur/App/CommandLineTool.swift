@@ -37,7 +37,9 @@ enum CommandLineTool {
                     --engine MODE            use dictation, transcription or hinglish for this command only
                     --translate              use hinglish and translate Hindi with installed language packs
                   --realtime               feed each file at speaking speed, like the mic, and report how
-                                           long words take to appear (JSON: firstWordMs, medianLagMs)
+                                           long words take to appear (JSON: firstWordMs, medianLagMs); with
+                                           hinglish, run a real dictation and report the live caption shown at
+                                           release and the last one (JSON: captionAtRelease, lastCaption)
                     --json                   instead, print one JSON object per file:
                                              {"file", "heard", "text", "engine"} plus translationMs if translated
                   --canonicalize             apply the vocabulary to each line of stdin, one line out per line in
@@ -144,8 +146,12 @@ enum CommandLineTool {
         let kind = options.engine ?? (options.translate ? .mixed : TranscriptionEngine.Kind.current)
         if options.translate && kind != .mixed { usageError("--translate requires --engine hinglish") }
         for file in options.files {
+            if kind == .mixed, options.realtime {
+                guard !options.translate else { usageError("--realtime doesn't support --translate") }
+                try await transcribeLive(file, kind: kind, options: options)
+                continue
+            }
             if kind == .mixed {
-                guard !options.realtime else { usageError("--realtime doesn't support --engine hinglish yet") }
                 async let english = fileWords(file, TranscriptionEngine.makeModule(.mixed) as! SpeechTranscriber)
                 async let hinglish = fileWords(file, TranscriptionEngine.makeHinglishModule())
                 let raw = WordFusion.fuse(try await english, try await hinglish)
@@ -226,6 +232,20 @@ enum CommandLineTool {
         }
     }
 
+    /// A whole dictation session fed from the file at speaking speed, released when the audio ends.
+    private static func transcribeLive(_ file: String, kind: TranscriptionEngine.Kind, options: Options) async throws {
+        var caption = ("", "")
+        let session = DictationSession(pressedAt: .now, engine: kind, testAudio: URL(filePath: file))
+        session.onLiveText = { caption = ($0, $1) }
+        try await session.start()
+        let audio = try AVAudioFile(forReading: URL(filePath: file))
+        try await Task.sleep(for: .seconds(Double(audio.length) / audio.processingFormat.sampleRate + 0.2))
+        let atRelease = caption
+        let text = try await session.finish()
+        try printResult(file: file, raw: session.heard, text: text, kind: kind, options: options, clock: nil,
+                        captions: (atRelease, caption))
+    }
+
     private static func fileWords(_ file: String, _ module: SpeechTranscriber) async throws -> [RecognizedWord] {
         let analyzer = TranscriptionEngine.makeWordAnalyzer(for: module)
         async let words = TranscriptionEngine.words(of: module)
@@ -234,10 +254,15 @@ enum CommandLineTool {
     }
 
     private static func printResult(file: String, raw: String, text: String, kind: TranscriptionEngine.Kind,
-                                    options: Options, clock: LatencyClock?, translationTime: Duration? = nil) throws {
+                                    options: Options, clock: LatencyClock?, translationTime: Duration? = nil,
+                                    captions: (atRelease: (String, String), last: (String, String))? = nil) throws {
         if options.json {
             var object: [String: Any] = ["file": file, "heard": raw, "text": text, "engine": kind.rawValue]
             if let translationTime { object["translationMs"] = translationTime / .milliseconds(1) }
+            if let captions {
+                object["captionAtRelease"] = [captions.atRelease.0, captions.atRelease.1]
+                object["lastCaption"] = [captions.last.0, captions.last.1]
+            }
             if let clock {
                 object["firstWordMs"] = clock.firstWordMs ?? -1
                 object["medianLagMs"] = clock.medianLagMs ?? -1

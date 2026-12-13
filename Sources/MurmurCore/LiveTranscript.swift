@@ -8,11 +8,31 @@ public struct LiveTranscript: Sendable {
         public var range: CMTimeRange
         public var text: String
         public var isFinal: Bool
+        /// Where each word sits in the audio, when the recognizer reports it. A guess may
+        /// report one span for several words.
+        public var words: [RecognizedWord]
 
-        public init(range: CMTimeRange, text: String, isFinal: Bool) {
+        public init(range: CMTimeRange, text: String, isFinal: Bool, words: [RecognizedWord] = []) {
             self.range = range
             self.text = text
             self.isFinal = isFinal
+            self.words = words
+        }
+
+        /// The words of this segment heard after `t` seconds. Within a timed span that
+        /// straddles `t`, words are assumed evenly spaced, so a word counts as after `t` when
+        /// most of it is.
+        func text(after t: Double) -> String {
+            let spans = words.isEmpty
+                ? [RecognizedWord(text: text, confidence: 0, start: range.start.seconds, end: range.end.seconds)]
+                : words
+            return spans.map { span in
+                if span.end <= t { return "" }
+                if span.start >= t { return span.text }
+                let parts = span.text.split(separator: " ")
+                let heard = Int((Double(parts.count) * (t - span.start) / (span.end - span.start)).rounded())
+                return parts.dropFirst(heard).joined(separator: " ")
+            }.joined()
         }
     }
 
@@ -33,8 +53,9 @@ public struct LiveTranscript: Sendable {
             if let end = finals.last?.range.end, segment.range.start < end { return }
             // Guesses start where settled text ends, so a guess that starts after the
             // previous one ended means that one was settled without being marked so.
-            if let pending, segment.range.start >= pending.range.end {
-                finals.append(Segment(range: pending.range, text: pending.text, isFinal: true))
+            if var pending, segment.range.start >= pending.range.end {
+                pending.isFinal = true
+                finals.append(pending)
             }
             pending = segment
         }
@@ -42,6 +63,16 @@ public struct LiveTranscript: Sendable {
 
     public var settled: String { finals.map(\.text).joined() }
     public var unsettled: String { pending?.text ?? "" }
+    /// Seconds of audio covered by `settled`.
+    public var settledThrough: Double { finals.last?.range.end.seconds ?? 0 }
+
+    /// What was heard after `t` seconds, settled or not.
+    public func text(after t: Double) -> String {
+        (finals + [pending].compactMap { $0 })
+            .map { $0.text(after: t).trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+    }
 
     /// Everything heard so far. When the key is released this is the dictation: any
     /// guess the recognizer never settled is kept rather than dropped.

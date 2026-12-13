@@ -22,8 +22,8 @@ final class DictationSession {
 
     private(set) var timings = Timings()
     private let pressedAt: ContinuousClock.Instant
-    private let engineKind = TranscriptionEngine.Kind.current
-    private var module = TranscriptionEngine.makeModule()
+    private let engineKind: TranscriptionEngine.Kind
+    private var module: any SpeechModule
     private let vocabulary = Vocabulary.load()
     private let recognizer: PersistentRecognizer?
     private var run: PersistentRecognizer.Run?
@@ -34,16 +34,24 @@ final class DictationSession {
     private var source: (any AudioSource)?
     private var collector: Task<Recognition, any Error>?
     private var previewCollector: Task<Void, Never>?
-    /// Settled text after vocabulary fixes, cached: it only changes when a segment settles.
-    private var displayedSettled = (raw: "", fixed: "")
+    /// What the primary recognizers have settled, before vocabulary fixes: the text the
+    /// dictation will type for the audio up to `through` seconds.
+    private var confirmed = (text: "", through: 0.0)
+    /// The latest guesses, from the preview recognizer if there is one. The caption shows
+    /// them only for audio after `confirmed.through`.
+    private var guesses = LiveTranscript()
+    /// `.mixed` only: each recognizer's settled words, read by both the caption and `finish()`.
+    private var fused = FusedTranscript()
 
     /// Self-test only: read this file instead of the microphone.
     private let testAudio: URL?
     private let meter: LevelMeter?
 
-    init(pressedAt: ContinuousClock.Instant, recognizer: PersistentRecognizer? = nil,
-         meter: LevelMeter? = nil, testAudio: URL? = nil) {
+    init(pressedAt: ContinuousClock.Instant, engine: TranscriptionEngine.Kind = .current,
+         recognizer: PersistentRecognizer? = nil, meter: LevelMeter? = nil, testAudio: URL? = nil) {
         self.pressedAt = pressedAt
+        self.engineKind = engine
+        self.module = TranscriptionEngine.makeModule(engine)
         self.recognizer = recognizer
         self.meter = meter
         self.testAudio = testAudio
@@ -51,24 +59,37 @@ final class DictationSession {
 
     /// Called on the main actor when the microphone delivers its first audio.
     var onMicLive: (() -> Void)?
-    /// Called as words are recognized, with settled text and the current guess, both
-    /// with vocabulary fixes applied.
+    /// Called as words are recognized, with the text that will be typed for the audio
+    /// settled so far and the guesses after it, both with vocabulary fixes applied. The last
+    /// call, from `finish()`, is the final text with nothing pending.
     var onLiveText: ((_ settled: String, _ pending: String) -> Void)?
 
-    private func publish(_ transcript: LiveTranscript) {
+    /// A primary recognizer's transcript changed. Without a preview its own guesses are the tail.
+    private func publish(primary transcript: LiveTranscript, guesses: Bool) {
+        confirmed = (transcript.settled.trimmingCharacters(in: .whitespacesAndNewlines), transcript.settledThrough)
+        if guesses { self.guesses = transcript }
+        publish()
+    }
+
+    private func publish() {
         guard let onLiveText else { return }
-        let settled = transcript.settled
-        if settled != displayedSettled.raw {
-            displayedSettled = (settled, vocabulary.canonicalize(settled))
-        }
-        let fixedSettled = displayedSettled.fixed
-        let fixedPending = vocabulary.canonicalize(transcript.unsettled)
-        if timings.pressToFirstLiveText == nil,
-           !fixedSettled.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-           !fixedPending.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        let caption = LiveCaption.split(confirmed: confirmed.text, tail: guesses.text(after: confirmed.through),
+                                        vocabulary: vocabulary)
+        if timings.pressToFirstLiveText == nil, !caption.settled.isEmpty || !caption.pending.isEmpty {
             timings.pressToFirstLiveText = ContinuousClock.now - pressedAt
         }
-        onLiveText(fixedSettled, fixedPending)
+        onLiveText(caption.settled, caption.pending)
+    }
+
+    /// `.mixed`: streams one recognizer's settled words into `fused`.
+    private func collectWords(of module: SpeechTranscriber, english: Bool) async throws {
+        _ = try await TranscriptionEngine.words(of: module) { words, through in
+            if english { fused.english.add(words, through: through) } else { fused.hinglish.add(words, through: through) }
+            let through = fused.settledThrough
+            confirmed = (fused.recognition(through: through).text, through)
+            publish()
+        }
+        if english { fused.english.finish() } else { fused.hinglish.finish() }
     }
 
     func start() async throws {
@@ -93,7 +114,7 @@ final class DictationSession {
         // start. It needs timestamps that keep increasing, i.e. the capture provider.
         if module is DictationTranscriber, source is CaptureSource,
            let recognizer, let run = recognizer.begin(source.pipe.stream) {
-            run.onUpdate = { [weak self] in self?.publish($0) }
+            run.onUpdate = { [weak self] in self?.publish(primary: $0, guesses: true) }
             self.run = run
             timings.sharedAnalyzer = true
             return
@@ -115,8 +136,8 @@ final class DictationSession {
 
         let module = TranscriptionEngine.makeModule(engineKind, liveResults: preview == nil && onLiveText != nil)
         self.module = module
-        // English + Hinglish: both settle on words with confidences at the end; live text
-        // comes from the preview alone.
+        // English + Hinglish: both settle on words with confidences; guesses come from the
+        // preview alone.
         let hinglish = engineKind == .mixed ? TranscriptionEngine.makeHinglishModule() : nil
 
         let captureStart = ContinuousClock.now
@@ -151,12 +172,13 @@ final class DictationSession {
         timings.prepare = prepareDuration
 
         // Collect results before starting so nothing early is missed.
-        let publishPrimary = preview == nil
+        let primaryGuesses = preview == nil
         if let hinglish, let hinglishAnalyzer, let english = module as? SpeechTranscriber {
-            collector = Task {
-                async let first = TranscriptionEngine.words(of: english)
-                async let second = TranscriptionEngine.words(of: hinglish)
-                return WordFusion.fuse(try await first, try await second)
+            collector = Task { [weak self] in
+                async let first: Void? = self?.collectWords(of: english, english: true)
+                async let second: Void? = self?.collectWords(of: hinglish, english: false)
+                _ = try await (first, second)
+                return self?.fused.recognition() ?? Recognition("")
             }
             try await hinglishAnalyzer.start(inputSequence: source.pipe.makeMirrorStream())
         } else {
@@ -164,7 +186,7 @@ final class DictationSession {
                 var transcript = LiveTranscript()
                 for try await segment in TranscriptionEngine.results(of: module) {
                     transcript.add(segment)
-                    if publishPrimary { self?.publish(transcript) }
+                    self?.publish(primary: transcript, guesses: primaryGuesses)
                 }
                 return Recognition(transcript.text)
             }
@@ -175,7 +197,8 @@ final class DictationSession {
                 do {
                     for try await segment in TranscriptionEngine.results(of: preview) {
                         transcript.add(segment)
-                        self?.publish(transcript)
+                        self?.guesses = transcript
+                        self?.publish()
                     }
                 } catch {}
             }
@@ -234,7 +257,7 @@ final class DictationSession {
             var transcript = LiveTranscript()
             for try await segment in TranscriptionEngine.results(of: module) {
                 transcript.add(segment)
-                self?.publish(transcript)
+                self?.publish(primary: transcript, guesses: true)
             }
             return Recognition(transcript.text)
         }
@@ -284,6 +307,10 @@ final class DictationSession {
         let text = vocabulary.canonicalize(translation ?? heard)
         timings.releaseToText = ContinuousClock.now - released
         recordStats()
+        // The caption ends on exactly what gets typed; later guesses must not replace it.
+        let show = onLiveText
+        onLiveText = nil
+        show?(text, "")
         return text
     }
 

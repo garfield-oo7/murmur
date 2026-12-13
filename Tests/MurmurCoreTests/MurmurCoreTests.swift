@@ -391,3 +391,78 @@ private let vocabulary = Vocabulary(text: """
         #expect(WordFusion.fuse([], [], penalty: 0.2).text == "")
     }
 }
+
+@Suite struct LiveCaptionTests {
+    private func w(_ text: String, _ start: Double, _ end: Double, _ confidence: Double = 0.9) -> RecognizedWord {
+        RecognizedWord(text: text, confidence: confidence, start: start, end: end)
+    }
+
+    private func segment(_ start: Double, _ end: Double, _ text: String, words: [RecognizedWord] = []) -> LiveTranscript.Segment {
+        LiveTranscript.Segment(range: CMTimeRange(start: CMTime(seconds: start, preferredTimescale: 1000),
+                                                  end: CMTime(seconds: end, preferredTimescale: 1000)),
+                               text: text, isFinal: false, words: words)
+    }
+
+    @Test func confirmedTextSettlesAndGuessesStayPending() {
+        let caption = LiveCaption.split(confirmed: "I connected over it.", tail: " and then", vocabulary: vocabulary)
+        #expect(caption == ("I connected over it.", "and then"))
+    }
+
+    @Test func vocabularyFixesRunOnceAcrossTheBoundary() {
+        // "tail" is settled and "scale" is still a guess: the caption shows the fixed phrase, pending.
+        let caption = LiveCaption.split(confirmed: "I connected over tail", tail: "scale today", vocabulary: vocabulary)
+        #expect(caption == ("I connected over", "Tailscale today"))
+        #expect(caption.settled + " " + caption.pending == vocabulary.canonicalize("I connected over tail scale today"))
+    }
+
+    @Test func guessesDoNotRepeatTheEndOfTheSettledText() {
+        #expect(LiveCaption.split(confirmed: "let the model learn by itself.", tail: "itself. Use the", vocabulary: vocabulary)
+            == ("let the model learn by itself.", "Use the"))
+        #expect(LiveCaption.split(confirmed: "for December.", tail: ". open the file", vocabulary: vocabulary)
+            == ("for December.", "open the file"))
+    }
+
+    @Test func aFullySettledCaptionIsTheFinalText() {
+        let heard = "open claw.md and cube control"
+        #expect(LiveCaption.split(confirmed: heard, tail: "", vocabulary: vocabulary) == (vocabulary.canonicalize(heard), ""))
+        #expect(LiveCaption.split(confirmed: "", tail: "", vocabulary: vocabulary) == ("", ""))
+        #expect(LiveCaption.split(confirmed: "", tail: "just guessing", vocabulary: vocabulary) == ("", "just guessing"))
+    }
+
+    @Test func guessesAfterASettledTimeDropWhatIsAlreadySettled() {
+        var t = LiveTranscript()
+        t.add(segment(0, 2, "Hello there.", words: [w("Hello", 0, 0.5), w(" there.", 0.6, 2)]))
+        t.add(segment(2, 4, " How are you", words: [w(" How", 2, 2.5), w(" are", 2.5, 3.2), w(" you", 3.2, 4)]))
+        #expect(t.text(after: 0) == "Hello there. How are you")
+        #expect(t.text(after: 1.2) == "there. How are you")
+        // A word straddling the settled time counts after it when most of it is.
+        #expect(t.text(after: 2.8) == "are you")
+        #expect(t.text(after: 3) == "you")
+        #expect(t.text(after: 4) == "")
+    }
+
+    @Test func guessesWithoutWordTimesAreSplitEvenly() {
+        var t = LiveTranscript()
+        t.add(segment(0, 4, "one two three four"))
+        #expect(t.text(after: 2) == "three four")
+        // A guess can report one span for all its words.
+        t.add(segment(0, 4, " one two three four five", words: [w(" one two three four five", 0, 5)]))
+        #expect(t.text(after: 3) == "four five")
+    }
+
+    @Test func fusedCaptionSettlesOnlyWhatBothRecognizersHaveHeard() {
+        var fused = FusedTranscript()
+        fused.english.add([w("mujhe", 0, 0.5, 0.5), w("meeting", 0.6, 1.0)], through: 1.0)
+        fused.english.add([w("deck", 1.5, 1.9, 0.3)], through: 2.0)
+        fused.hinglish.add([w("mujhe", 0, 0.5, 0.99), w("meeting", 0.6, 1.0)], through: 1.0)
+        #expect(fused.settledThrough == 1.0)
+        #expect(fused.recognition(through: fused.settledThrough).text == "mujhe meeting")
+
+        fused.hinglish.add([w("dekh", 1.5, 1.9, 0.95)], through: 2.0)
+        fused.english.finish()
+        fused.hinglish.finish()
+        let final = WordFusion.fuse(fused.english.words, fused.hinglish.words)
+        #expect(fused.recognition(through: fused.settledThrough).text == final.text)
+        #expect(fused.recognition().text == final.text)
+    }
+}

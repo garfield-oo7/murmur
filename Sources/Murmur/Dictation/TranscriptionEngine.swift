@@ -102,26 +102,32 @@ enum TranscriptionEngine {
         SpeechAnalyzer(modules: [module], options: options)
     }
 
-    /// Every word a `wordModule` settles on, in order.
-    static func words(of module: SpeechTranscriber) async throws -> [RecognizedWord] {
+    /// Every word a `wordModule` settles on, in order. `onSettled` gets each settled result's
+    /// words as it arrives, with the audio time it settles through.
+    static func words(of module: SpeechTranscriber,
+                      onSettled: (_ words: [RecognizedWord], _ through: Double) -> Void = { _, _ in }) async throws -> [RecognizedWord] {
         var words: [RecognizedWord] = []
         for try await result in module.results where result.isFinal {
+            var settled: [RecognizedWord] = []
             for run in result.text.runs {
                 let text = String(result.text[run.range].characters)
                 guard !text.trimmingCharacters(in: .whitespaces).isEmpty, let range = run.audioTimeRange else { continue }
-                words.append(RecognizedWord(text: text, confidence: run.transcriptionConfidence ?? 0,
-                                            start: range.start.seconds, end: range.end.seconds))
+                settled.append(RecognizedWord(text: text, confidence: run.transcriptionConfidence ?? 0,
+                                              start: range.start.seconds, end: range.end.seconds))
             }
+            words += settled
+            onSettled(settled, max(result.range.end, result.resultsFinalizationTime).seconds)
         }
         return words
     }
 
     /// Streaming caption module run in parallel with `SpeechTranscriber`: `DictationTranscriber`
     /// emits words every ~240 ms (and settles sentences during pauses), whereas `SpeechTranscriber`
-    /// buffers ~4 s chunks (and `.fastResults` still waits ~2 s while hurting accuracy).
+    /// buffers ~4 s chunks (and `.fastResults` still waits ~2 s while hurting accuracy). Word
+    /// times let the caption show only its words for audio the primary hasn't settled yet.
     static func makeLivePreviewModule() -> DictationTranscriber {
         DictationTranscriber(locale: locale, contentHints: [], transcriptionOptions: [.punctuation],
-                             reportingOptions: [.volatileResults, .frequentFinalization], attributeOptions: [])
+                             reportingOptions: [.volatileResults, .frequentFinalization], attributeOptions: [.audioTimeRange])
     }
 
     /// Every result of either transcriber. A result counts as settled when the
@@ -133,8 +139,18 @@ enum TranscriptionEngine {
             let task = Task {
                 func segment(_ range: CMTimeRange, _ text: AttributedString, _ isFinal: Bool,
                              _ finalizedThrough: CMTime) -> LiveTranscript.Segment {
-                    LiveTranscript.Segment(range: range, text: String(text.characters),
-                                           isFinal: isFinal || range.end <= finalizedThrough)
+                    // Punctuation and spaces stay with the word before them.
+                    var words: [RecognizedWord] = []
+                    for run in text.runs {
+                        let part = String(text[run.range].characters)
+                        if let time = run.audioTimeRange, part.contains(where: { $0.isLetter || $0.isNumber }) {
+                            words.append(RecognizedWord(text: part, confidence: 0, start: time.start.seconds, end: time.end.seconds))
+                        } else if !words.isEmpty {
+                            words[words.count - 1].text += part
+                        }
+                    }
+                    return LiveTranscript.Segment(range: range, text: String(text.characters),
+                                                  isFinal: isFinal || range.end <= finalizedThrough, words: words)
                 }
                 do {
                     if let module = module as? DictationTranscriber {
