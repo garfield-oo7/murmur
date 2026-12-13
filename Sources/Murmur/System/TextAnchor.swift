@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
 import MurmurCore
+import os
 import Synchronization
 
 /// Where the text being dictated into is on screen, in AppKit screen coordinates.
@@ -17,6 +18,17 @@ nonisolated enum TextAnchor: Equatable, Sendable {
     /// Not read yet, or the read couldn't tell which element has focus, whether it is a
     /// password field, or (for an element that isn't one) where it is.
     case unknown
+
+    /// The case name without coordinates, for the log.
+    var kind: String {
+        switch self {
+        case .caret: "caret"
+        case .field: "field"
+        case .secure: "secure"
+        case .noField: "noField"
+        case .unknown: "unknown"
+        }
+    }
 
     /// One read: the anchor, and the focused element if the app named it.
     struct Read: @unchecked Sendable { // AXUIElement can be used from any thread.
@@ -49,6 +61,7 @@ nonisolated enum TextAnchor: Equatable, Sendable {
                 accessibilityRequested.withLock { _ = $0.insert(pid) }
             }
             let noFocus = [.success, .noValue, .attributeUnsupported].contains(focusedResult)
+            note("no focused element in pid \(pid) (AX error \(focusedResult.rawValue))")
             return Read(anchor: noFocus ? .noField : .unknown, element: nil)
         }
         let element = focused as! AXUIElement
@@ -62,6 +75,9 @@ nonisolated enum TextAnchor: Equatable, Sendable {
         }
         if secureOnly { return Read(anchor: .noField, element: element) }
         let anchor = (try? geometry(of: element, primaryScreenHeight: primaryScreenHeight)) ?? .unknown
+        var role: CFTypeRef?
+        AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role)
+        note("pid \(pid): \(role as? String ?? "?") → \(anchor.kind)")
         return Read(anchor: anchor, element: element)
     }
 
@@ -91,6 +107,18 @@ nonisolated enum TextAnchor: Equatable, Sendable {
     }
 
     private static let accessibilityRequested = Mutex<Set<pid_t>>([])
+
+    /// Logs what the reads find when it changes, to see why live text lands where it does.
+    private static func note(_ message: String) {
+        let changed = lastNote.withLock { last in
+            defer { last = message }
+            return last != message
+        }
+        if changed { log.info("anchor: \(message, privacy: .public)") }
+    }
+
+    private static let lastNote = Mutex("")
+    private static let log = Logger(subsystem: "io.github.garfield-oo7.Murmur", category: "anchor")
 
     private static func isTextInput(_ element: AXUIElement) throws -> Bool {
         guard let role = try attribute(kAXRoleAttribute, of: element) as? String else { return false }
