@@ -119,3 +119,34 @@ public enum WordFusion {
                            containsHindi: !chosen.isEmpty && hinglishCount * 4 >= chosen.count)
     }
 }
+
+/// `.mixed`: the words each recognizer has settled so far. The live caption and the final text
+/// both come from `recognition(through:)`, so the caption settles on what will be typed.
+public struct FusedTranscript: Sendable {
+    public struct Track: Sendable {
+        public private(set) var words: [RecognizedWord] = []
+        /// Seconds of audio this recognizer has settled: infinite once it has finished.
+        public private(set) var through = 0.0
+
+        public mutating func add(_ words: [RecognizedWord], through: Double) {
+            self.words += words
+            self.through = max(self.through, through)
+        }
+
+        public mutating func finish() { through = .infinity }
+    }
+
+    public var english = Track()
+    public var hinglish = Track()
+
+    public init() {}
+
+    /// Seconds of audio both recognizers have settled.
+    public var settledThrough: Double { min(english.through, hinglish.through) }
+
+    /// The fused text for the words centered before `t` seconds; all of them by default.
+    public func recognition(through t: Double = .infinity) -> Recognition {
+        func before(_ word: RecognizedWord) -> Bool { (word.start + word.end) / 2 < t }
+        return WordFusion.fuse(english.words.filter(before), hinglish.words.filter(before))
+    }
+}
