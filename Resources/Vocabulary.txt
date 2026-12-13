@@ -338,7 +338,7 @@ garfield-oo7
 # ("tail scale", "open f1") are fixed automatically and don't need rules.
 
 ## Corrections
-Murmur | ?mural [app dictation vocabulary pill transcription history] | ?murals [app dictation vocabulary pill transcription history] | !marmar
+Murmur | ?mural [app dictation vocabulary pill transcription history] | ?murals [app dictation vocabulary pill transcription history] | marmar [app dictation dictate Hindi English recognizer audio languages]
 Murmur app | mama app | MyMA app
 Murmur application | !murderer application | !moment application
 TouchDeck | !touch desk | !tocuhdesk | !tochdesk
@@ -400,7 +400,8 @@ CLAUDE.md | claw.md | clawed.md | cloud.md
 dev box | ?staff box [Linux SSH Tailscale install server CLI] | ?stamp box [Linux SSH Tailscale install server CLI] | ?step box [Linux SSH Tailscale install server CLI] | !deaf box | !death box | !Dave box | ?stand box [Linux SSH Tailscale install server CLI] | deadbox
 Linux dev box | !limits deaf box | !next staff box | next dev box [SSH Tailscale install server CLI MacBook] | !next text dev box | Lennox death box
 Linux | Lennox
-waveform | !wave perform | bill form [above caption pill waveform cursor]
+waveform | !wave perform
+above the waveform | above the bill form [text caption pill cursor]
 pull request | board request [github repo merge branch pr number built] | !pole request | pool request [github repo merge branch pr number built]
 pull requests | board requests [github repo merge branch pr number built] | !pole requests | pool requests [github repo merge branch pr number built]
 720p | !720 P
@@ -438,7 +439,7 @@ Wispr Flow | whisphr flow
 # SpeechTranscriber ignores recognition hints, so these fix its output afterwards.
 # Written from the tuning recordings and real dictations only, never the held-out ones.
 # ======================================================================
-GPT-6.3 Astra | GPD 6.3 Astra | GPD 6.3 Astral | GPED 613 Astronaut
+GPT-6.3 Astra | GPD 6.3 Astra | GPD 6.3 Astral | GPED 613 Astronaut | GPD 613 Astronaut
 GPT-6.3 | GPD 6.3 | GPED 6.3 | GPD 613 | GPED 613
 GPT-6.2 Sol | UGPT 6.2 sold | GPD 6.2 sold | GPD 6.2 Sol | GPD 6.2 soul
 Fable 5.2 | fabled 5.2

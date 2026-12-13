@@ -30,18 +30,21 @@ enum CommandLineTool {
             run { try await SMAppService.mainApp.unregister() }
         case "--help", "-h":
             print("""
-                usage: Murmur [--transcribe [--engine dictation|transcription|hinglish] [--translate] [--user-vocabulary FILE] [--json] AUDIO... |
+                usage: Murmur [--transcribe [--engine dictation|transcription|hinglish] [--translate] [--realtime [--captions]]
+                                            [--user-vocabulary FILE] [--json] AUDIO... |
                                --canonicalize [--user-vocabulary FILE] | --status | --unregister-login-item]
                   --transcribe AUDIO...      print what Murmur would type for each audio file (the raw
                                              recognition goes to stderr as "heard: …")
                     --engine MODE            use dictation, transcription or hinglish for this command only
                     --translate              use hinglish and translate Hindi with installed language packs
-                  --realtime               feed each file at speaking speed, like the mic, and report how
-                                           long words take to appear (JSON: firstWordMs, medianLagMs); with
-                                           hinglish, run a real dictation and report the live caption shown at
-                                           release and the last one (JSON: captionAtRelease, lastCaption)
+                    --realtime               feed each file at speaking speed, like the mic. With dictation, report
+                                             how long words take to appear (JSON: firstWordMs, medianLagMs); otherwise
+                                             run a real dictation and report the live caption shown at release and
+                                             the last one (JSON: captionAtRelease, lastCaption)
+                      --captions             also every live caption, in order (JSON: captions)
                     --json                   instead, print one JSON object per file:
                                              {"file", "heard", "text", "engine"} plus translationMs if translated
+                                             (not with --realtime)
                   --canonicalize             apply the vocabulary to each line of stdin, one line out per line in
                   --user-vocabulary FILE     use FILE instead of your vocabulary file (the bundled list still applies)
                   --status                   ask the running app for its status (mic, state) as JSON
@@ -61,6 +64,7 @@ enum CommandLineTool {
         var translate = false
         var json = false
         var realtime = false
+        var captions = false
         var files: [String] = []
     }
 
@@ -82,6 +86,8 @@ enum CommandLineTool {
                 options.json = true
             case "--realtime":
                 options.realtime = true
+            case "--captions":
+                options.captions = true
             case "--user-vocabulary":
                 guard let path = rest.popFirst() else { usageError("--user-vocabulary needs a file") }
                 options.userVocabulary = URL(filePath: path)
@@ -146,7 +152,7 @@ enum CommandLineTool {
         let kind = options.engine ?? (options.translate ? .mixed : TranscriptionEngine.Kind.current)
         if options.translate && kind != .mixed { usageError("--translate requires --engine hinglish") }
         for file in options.files {
-            if kind == .mixed, options.realtime {
+            if kind != .dictation, options.realtime {
                 try await transcribeLive(file, kind: kind, vocabulary: vocabulary, options: options)
                 continue
             }
@@ -161,40 +167,19 @@ enum CommandLineTool {
                                 kind: kind, options: options, clock: nil, translationTime: translation == nil ? nil : elapsed)
                 continue
             }
-            let preview: DictationTranscriber?
-            if options.realtime, kind == .speech, !TranscriptionEngine.usesFastResults {
-                let candidate = TranscriptionEngine.makeLivePreviewModule()
-                preview = await AssetInventory.status(forModules: [candidate]) == .installed ? candidate : nil
-            } else {
-                preview = nil
-            }
-            let module = TranscriptionEngine.makeModule(kind, liveResults: preview == nil && (options.realtime || kind == .dictation))
+            let module = TranscriptionEngine.makeModule(kind, liveResults: kind == .dictation)
             let analyzer = try await TranscriptionEngine.makeAnalyzer(for: module, vocabulary: vocabulary)
             let clock = LatencyClock()
-            let measurePrimary = preview == nil
             let collector = Task {
                 var transcript = LiveTranscript()
                 for try await segment in TranscriptionEngine.results(of: module) {
-                    if measurePrimary { clock.saw(segment) }
+                    clock.saw(segment)
                     transcript.add(segment)
                 }
                 return transcript.text
             }
             if options.realtime {
-                let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module])
-                let previewAnalyzer = preview.map { TranscriptionEngine.makeLivePreviewAnalyzer(for: $0) }
-                try await analyzer.prepareToAnalyze(in: format)
-                if let previewAnalyzer { try await previewAnalyzer.prepareToAnalyze(in: format) }
-
-                let previewCollector = preview.map { previewModule in
-                    Task {
-                        do {
-                            for try await segment in TranscriptionEngine.results(of: previewModule) {
-                                clock.saw(segment)
-                            }
-                        } catch {}
-                    }
-                }
+                try await analyzer.prepareToAnalyze(in: await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module]))
                 let provider = try await AssetInputSequenceProvider.provider(from: AVURLAsset(url: URL(filePath: file)),
                                                                              compatibleWith: [module])
                 let pipe = InputPipe()
@@ -212,16 +197,8 @@ enum CommandLineTool {
                     pipe.finish()
                 }
                 try await analyzer.start(inputSequence: pipe.stream)
-                if let previewAnalyzer {
-                    try await previewAnalyzer.start(inputSequence: pipe.makeMirrorStream())
-                }
                 await feed.value
-                previewCollector?.cancel()
-                async let cancelPreview: Void = {
-                    if let previewAnalyzer { await previewAnalyzer.cancelAndFinishNow() }
-                }()
                 try await analyzer.finalizeAndFinishThroughEndOfInput()
-                await cancelPreview
             } else {
                 try await analyzer.start(inputAudioFile: AVAudioFile(forReading: URL(filePath: file)), finishAfterFile: true)
             }
@@ -234,16 +211,16 @@ enum CommandLineTool {
     /// A whole dictation session fed from the file at speaking speed, released when the audio ends.
     private static func transcribeLive(_ file: String, kind: TranscriptionEngine.Kind, vocabulary: Vocabulary,
                                        options: Options) async throws {
-        var caption = ("", "")
+        var captions: [(String, String)] = []
         let session = DictationSession(pressedAt: .now, engine: kind, vocabulary: vocabulary,
                                        translatesHindi: options.translate, testAudio: URL(filePath: file))
-        session.onLiveText = { caption = ($0, $1) }
+        session.onLiveText = { captions.append(($0, $1)) }
         try await session.start()
         await session.testAudioEnded()
-        let atRelease = caption
+        let atRelease = captions.last ?? ("", "")
         let text = try await session.finish()
         try printResult(file: file, raw: session.heard, text: text, kind: kind, options: options, clock: nil,
-                        captions: (atRelease, caption))
+                        captions: (atRelease, captions))
     }
 
     private static func fileWords(_ file: String, _ module: SpeechTranscriber) async throws -> [RecognizedWord] {
@@ -255,13 +232,15 @@ enum CommandLineTool {
 
     private static func printResult(file: String, raw: String, text: String, kind: TranscriptionEngine.Kind,
                                     options: Options, clock: LatencyClock?, translationTime: Duration? = nil,
-                                    captions: (atRelease: (String, String), last: (String, String))? = nil) throws {
+                                    captions: (atRelease: (String, String), all: [(String, String)])? = nil) throws {
         if options.json {
             var object: [String: Any] = ["file": file, "heard": raw, "text": text, "engine": kind.rawValue]
             if let translationTime { object["translationMs"] = translationTime / .milliseconds(1) }
             if let captions {
                 object["captionAtRelease"] = [captions.atRelease.0, captions.atRelease.1]
-                object["lastCaption"] = [captions.last.0, captions.last.1]
+                let last = captions.all.last ?? ("", "")
+                object["lastCaption"] = [last.0, last.1]
+                if options.captions { object["captions"] = captions.all.map { [$0.0, $0.1] } }
             }
             if let clock {
                 object["firstWordMs"] = clock.firstWordMs ?? -1

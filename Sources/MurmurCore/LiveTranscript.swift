@@ -22,19 +22,24 @@ public struct LiveTranscript: Sendable {
         /// This segment's text from its first word that ends after `t` seconds, as the recognizer
         /// wrote it. A span that straddles `t` is kept whole: `heardBefore` estimates how many of
         /// its words come before `t`, assuming them evenly spaced, and `straddling` counts them.
-        func text(after t: Double) -> (text: String, heardBefore: Int, straddling: Int) {
+        /// `soonAfter` counts the words of later spans that start within `window` seconds of `t`.
+        func text(after t: Double, window: Double) -> (text: String, heardBefore: Int, straddling: Int, soonAfter: Int) {
             let spans = words.isEmpty
                 ? [RecognizedWord(text: text, confidence: 0, start: range.start.seconds, end: range.end.seconds)]
                 : words
-            var kept = (text: "", heardBefore: 0, straddling: 0)
+            var kept = (text: "", heardBefore: 0, straddling: 0, soonAfter: 0)
             for span in spans where !(span.end <= t) {
                 kept.text += span.text
-                // Not finite when a time is missing: the span then counts as after `t`.
-                let share = (t - span.start) / (span.end - span.start)
-                guard span.end > span.start, share > 0, share.isFinite else { continue }
                 let count = span.text.split(whereSeparator: \.isWhitespace).count
-                kept.heardBefore += Int((Double(count) * share).rounded())
-                kept.straddling += count
+                // Not finite when a time is missing: the span then counts as after `t`, and not soon.
+                let share = (t - span.start) / (span.end - span.start)
+                if span.end > span.start, share > 0, share.isFinite {
+                    kept.heardBefore += Int((Double(count) * share).rounded())
+                    kept.straddling += count
+                } else {
+                    let step = (span.end - span.start) / Double(count)
+                    kept.soonAfter += (0..<count).count { span.start + Double($0) * step < t + window }
+                }
             }
             return kept
         }
@@ -69,33 +74,47 @@ public struct LiveTranscript: Sendable {
     public var unsettled: String { pending?.text ?? "" }
     /// Seconds of audio covered by `settled`.
     public var settledThrough: Double {
-        finals.last { $0.range.end.isNumeric }?.range.end.seconds ?? 0
+        finals.filter(\.range.end.isNumeric).map(\.range.end.seconds).max() ?? 0
     }
 
     /// What was heard after `t` seconds, settled or not, to show after `confirmed`: what another
     /// recognizer settled for the audio up to `t`. A guess often reports one time span for all
     /// its words, so the words it heard before `t` are found by matching them against the end
-    /// of `confirmed`; the time estimate decides only when nothing matches.
+    /// of `confirmed`; the time estimate decides only when nothing matches. Words that start
+    /// after `t` may repeat `confirmed` only when they start within `repeatWindow` of it, three at most.
     public func text(after t: Double, following confirmed: String) -> String {
-        var text = "", heardBefore = 0, straddling = 0
+        var text = "", heardBefore = 0, straddling = 0, soonAfter = 0
         for segment in finals + [pending].compactMap({ $0 }) {
-            let part = segment.text(after: t)
+            let part = segment.text(after: t, window: Self.repeatWindow)
             let piece = part.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !piece.isEmpty else { continue }
             heardBefore += part.heardBefore
             straddling += part.straddling
+            soonAfter += part.soonAfter
             text = LiveCaption.join(text, piece)
         }
         let words = text.split(whereSeparator: \.isWhitespace).map(Self.key)
         let settled = confirmed.split(whereSeparator: \.isWhitespace).map(Self.key).filter { !$0.isEmpty }
-        let cut = settled.isEmpty ? heardBefore : Self.overlap(of: words, with: settled, estimate: heardBefore,
-                                                                 atMost: straddling + 1)
-        var rest = Substring(text)
-        for _ in 0..<cut { rest = rest.drop(while: \.isWhitespace).drop { !$0.isWhitespace } }
+        guard !settled.isEmpty else { return Self.dropping(heardBefore, wordsOf: text) }
+        var rest = Self.dropping(Self.overlap(of: words, with: settled, estimate: heardBefore,
+                                              atMost: straddling + min(soonAfter, 3)), wordsOf: text)[...]
         // Punctuation that ended the settled text.
         while let word = rest.split(whereSeparator: \.isWhitespace).first, Self.key(word).isEmpty {
             rest = rest.drop(while: \.isWhitespace).dropFirst(word.count)
         }
+        return rest.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// How far apart in time the preview and the primary recognizers may put the same word, in
+    /// seconds: a guess's words that start later than this after the settled time are new speech
+    /// even when they repeat the settled text ("No." then "No thanks"). In four replayed
+    /// dictations (2026-12-13) the first guessed word after the settled time started within
+    /// 0.3 s of it or at least 0.5 s later, never in between.
+    static let repeatWindow = 0.5
+
+    private static func dropping(_ count: Int, wordsOf text: String) -> String {
+        var rest = Substring(text)
+        for _ in 0..<count { rest = rest.drop(while: \.isWhitespace).drop { !$0.isWhitespace } }
         return rest.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 

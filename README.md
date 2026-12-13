@@ -121,7 +121,9 @@ say -o /tmp/sample.wav --data-format=LEI16@16000 "open tilde slash dot claude"
 ~/Applications/Murmur.app/Contents/MacOS/Murmur --transcribe /tmp/sample.wav
 # Use both recognizers. Add --translate for on-device Hindi to English translation.
 ~/Applications/Murmur.app/Contents/MacOS/Murmur --transcribe --engine hinglish --translate --json /tmp/sample.wav
-# --translate selects hinglish if you omit --engine. JSON includes translationMs only when translation succeeded.
+# --translate selects hinglish if you omit --engine. JSON includes translationMs only when translation succeeded,
+# and never with --realtime, which feeds the file at speaking speed through a real dictation (--captions adds
+# every live caption to the JSON).
 # Compare the same recording with --engine dictation or --engine transcription.
 # The JSON engine name for transcription is "speech". The override lasts for one invocation.
 # --json prints {"file", "heard", "text", "engine"} per file; --user-vocabulary FILE replaces your vocabulary file
