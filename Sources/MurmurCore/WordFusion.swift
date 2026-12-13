@@ -121,7 +121,8 @@ public enum WordFusion {
 }
 
 /// `.mixed`: the words each recognizer has settled so far. The live caption and the final text
-/// both come from `recognition(through:)`, so the caption settles on what will be typed.
+/// both come from `recognition(through:)`, so the caption settles on what will be typed. Fusing
+/// more words can still change settled text near the end, so the caption may rewrite it.
 public struct FusedTranscript: Sendable {
     public struct Track: Sendable {
         public private(set) var words: [RecognizedWord] = []
@@ -144,9 +145,10 @@ public struct FusedTranscript: Sendable {
     /// Seconds of audio both recognizers have settled.
     public var settledThrough: Double { min(english.through, hinglish.through) }
 
-    /// The fused text for the words centered before `t` seconds; all of them by default.
+    /// The fused text for the words centered at or before `t` seconds; all of them by default.
     public func recognition(through t: Double = .infinity) -> Recognition {
-        func before(_ word: RecognizedWord) -> Bool { (word.start + word.end) / 2 < t }
-        return WordFusion.fuse(english.words.filter(before), hinglish.words.filter(before))
+        guard t.isFinite else { return WordFusion.fuse(english.words, hinglish.words) }
+        func heard(_ word: RecognizedWord) -> Bool { (word.start + word.end) / 2 <= t }
+        return WordFusion.fuse(english.words.filter(heard), hinglish.words.filter(heard))
     }
 }

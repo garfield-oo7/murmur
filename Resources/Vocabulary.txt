@@ -400,7 +400,7 @@ CLAUDE.md | claw.md | clawed.md | cloud.md
 dev box | ?staff box [Linux SSH Tailscale install server CLI] | ?stamp box [Linux SSH Tailscale install server CLI] | ?step box [Linux SSH Tailscale install server CLI] | !deaf box | !death box | !Dave box | ?stand box [Linux SSH Tailscale install server CLI] | deadbox
 Linux dev box | !limits deaf box | !next staff box | next dev box [SSH Tailscale install server CLI MacBook] | !next text dev box | Lennox death box
 Linux | Lennox
-waveform | !wave perform | bill form [pill caption text cursor audio]
+waveform | !wave perform | bill form [above caption pill waveform cursor]
 pull request | board request [github repo merge branch pr number built] | !pole request | pool request [github repo merge branch pr number built]
 pull requests | board requests [github repo merge branch pr number built] | !pole requests | pool requests [github repo merge branch pr number built]
 720p | !720 P
