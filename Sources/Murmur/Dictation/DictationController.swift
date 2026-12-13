@@ -273,8 +273,13 @@ final class DictationController {
                     self.showLiveText()
                     continue
                 }
-                // A busy app keeps its last field rather than sending the text to the pill.
-                if read != .unknown || pid != anchorPID { self.anchor = read }
+                // A busy app keeps its last field rather than sending the text to the pill; one
+                // that hasn't answered yet gets the pill caption.
+                if read != .unknown {
+                    self.anchor = read
+                } else if pid != anchorPID || self.anchor == .unknown {
+                    self.anchor = .noField
+                }
                 anchorPID = pid
                 self.showLiveText()
                 try? await Task.sleep(for: .milliseconds(500))
