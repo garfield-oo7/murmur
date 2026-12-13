@@ -299,6 +299,7 @@ struct CaptionView: View {
         var (settled, pending) = (settled, pending.trimmingCharacters(in: .whitespaces))
         if !settled.isEmpty, !pending.isEmpty, settled.last?.isWhitespace == false { settled += " " }
         // Keep the tail, cutting at a word boundary.
+        let maxCharacters = max(0, maxCharacters)
         let overflow = settled.count + pending.count - maxCharacters
         if overflow > 0 {
             if overflow < settled.count {

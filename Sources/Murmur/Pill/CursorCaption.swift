@@ -67,7 +67,7 @@ final class CursorCaption {
             old.contentView = nil
             panel = nil
         }
-        let panel = self.panel ?? makePanel()
+        let panel = self.panel ?? makePanel(frame: layout.frame)
         self.panel = panel
         panel.setFrame(layout.frame, display: true)
         panel.orderFrontRegardless()
@@ -90,8 +90,8 @@ final class CursorCaption {
         panel?.orderOut(nil)
     }
 
-    private func makePanel() -> NSPanel {
-        let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+    private func makePanel(frame: CGRect) -> NSPanel {
+        let panel = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = false
@@ -102,6 +102,7 @@ final class CursorCaption {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         let host = NSHostingView(rootView: CursorCaptionView(model: self))
         host.sizingOptions = []
+        host.frame = panel.contentLayoutRect
         panel.contentView = host
         return panel
     }
