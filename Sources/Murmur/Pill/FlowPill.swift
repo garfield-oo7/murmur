@@ -75,8 +75,9 @@ final class FlowPill {
         phase = .transcribing
     }
 
+    /// A caption stays up a moment, so the text just typed can be read in it.
     func finished() {
-        hide(after: .zero)
+        hide(after: caption == nil ? .zero : .milliseconds(300))
     }
 
     func cancelled() {

@@ -44,6 +44,8 @@ final class DictationSession {
     /// Without a preview: the primary recognizer's own guess after `confirmed`.
     private var ownGuess: String?
     private var caption: LiveCaption
+    /// The caption last passed to `onLiveText`, so an unchanged one isn't sent again.
+    private var shown: (settled: String, pending: String)?
     /// `.mixed` only: each recognizer's settled words, read by both the caption and `finish()`.
     private var fused = FusedTranscript()
 
@@ -82,22 +84,24 @@ final class DictationSession {
     private func publish() {
         guard let onLiveText else { return }
         let tail = ownGuess ?? guesses.text(after: confirmed.through, following: confirmed.text)
-        let shown = caption.split(confirmed: confirmed.text, tail: tail)
-        if timings.pressToFirstLiveText == nil, !shown.settled.isEmpty || !shown.pending.isEmpty {
+        let next = caption.split(confirmed: confirmed.text, tail: tail)
+        if let shown, shown == next { return }
+        shown = next
+        if timings.pressToFirstLiveText == nil, !next.settled.isEmpty || !next.pending.isEmpty {
             timings.pressToFirstLiveText = ContinuousClock.now - pressedAt
         }
-        onLiveText(shown.settled, shown.pending)
+        onLiveText(next.settled, next.pending)
     }
 
     /// `.mixed`: streams one recognizer's settled words into `fused`.
     private func collectWords(of module: SpeechTranscriber, english: Bool) async throws {
         _ = try await TranscriptionEngine.words(of: module) { words, through in
             if english { fused.english.add(words, through: through) } else { fused.hinglish.add(words, through: through) }
+            guard onLiveText != nil else { return }
+            // Even when the settled text is unchanged (silence), guesses before `through` must go.
             let through = fused.settledThrough
-            let text = fused.recognition(through: through).text
-            let changed = text != confirmed.text
-            confirmed = (text, through)
-            if changed { publish() }
+            confirmed = (fused.recognition(through: through).text, through)
+            publish()
         }
         if english { fused.english.finish() } else { fused.hinglish.finish() }
     }
@@ -179,13 +183,7 @@ final class DictationSession {
         timings.captureStart = ContinuousClock.now - captureStart
         timings.source = source.name
 
-        let (analyzer, previewAnalyzer, hinglishAnalyzer, prepareDuration): (SpeechAnalyzer, SpeechAnalyzer?, SpeechAnalyzer?, Duration)
-        do {
-            (analyzer, previewAnalyzer, hinglishAnalyzer, prepareDuration) = try await prepared
-        } catch {
-            await source.stop()
-            throw error
-        }
+        let (analyzer, previewAnalyzer, hinglishAnalyzer, prepareDuration) = try await prepared
         self.analyzer = analyzer
         self.previewAnalyzer = previewAnalyzer
         self.hinglishAnalyzer = hinglishAnalyzer
@@ -258,9 +256,17 @@ final class DictationSession {
             }
         }()
         async let hinglishPrep: Void = hinglishAnalyzer?.prepareToAnalyze(in: format) ?? ()
-        try await mainPrep
-        try await hinglishPrep
         let readyPreview = await previewPrep
+        do {
+            try await mainPrep
+            try await hinglishPrep
+        } catch {
+            // The caller never gets these, so `cancel()` can't reach them.
+            await analyzer.cancelAndFinishNow()
+            await hinglishAnalyzer?.cancelAndFinishNow()
+            await readyPreview?.cancelAndFinishNow()
+            throw error
+        }
         return (analyzer, readyPreview, hinglishAnalyzer, ContinuousClock.now - t)
     }
 
@@ -338,18 +344,22 @@ final class DictationSession {
         return text
     }
 
+    /// Stops everything that was started. Calling it again does nothing.
     func cancel() async {
         onLiveText = nil
         await source?.stop()
+        recordStats()
+        source = nil
         if let run, let recognizer { await recognizer.cancel(run) }
-        await previewAnalyzer?.cancelAndFinishNow()
-        previewAnalyzer = nil
+        run = nil
         previewCollector?.cancel()
         previewCollector = nil
-        await analyzer?.cancelAndFinishNow()
-        await hinglishAnalyzer?.cancelAndFinishNow()
         collector?.cancel()
-        recordStats()
+        collector = nil
+        for analyzer in [previewAnalyzer, analyzer, hinglishAnalyzer] { await analyzer?.cancelAndFinishNow() }
+        previewAnalyzer = nil
+        analyzer = nil
+        hinglishAnalyzer = nil
     }
 
     private func startCapture(for module: any SpeechModule) async throws -> any AudioSource {

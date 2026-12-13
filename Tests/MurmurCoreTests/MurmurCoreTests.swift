@@ -472,6 +472,18 @@ private let vocabulary = Vocabulary(text: """
         #expect(early.text(after: 3, following: "") == "seven eight")
     }
 
+    @Test func onlyGuessesRightAfterTheSettledTimeMayRepeatIt() {
+        // "No" said again two seconds later is new speech.
+        var later = LiveTranscript()
+        later.add(segment(3, 4, "No thanks", words: [w("No ", 3, 3.4), w("thanks", 3.4, 4)]))
+        #expect(later.text(after: 1, following: "No.") == "No thanks")
+        // A guess just after the settled time can repeat its last few words.
+        var drift = LiveTranscript()
+        drift.add(segment(5.1, 6.5, "the file and close it",
+                          words: [w("the ", 5.1, 5.3), w("file ", 5.3, 5.6), w("and ", 5.6, 5.8), w("close ", 5.8, 6.1), w("it", 6.1, 6.5)]))
+        #expect(drift.text(after: 5, following: "then we open the file") == "and close it")
+    }
+
     @Test func punctuationSegmentsJoinTheWordBefore() {
         var t = LiveTranscript()
         t.add(segment(0, 1, "for December", words: [w("for ", 0, 0.4), w("December", 0.4, 1)], final: true))
@@ -505,5 +517,6 @@ private let vocabulary = Vocabulary(text: """
         fused.english.finish()
         fused.hinglish.finish()
         #expect(fused.recognition(through: fused.settledThrough).text == "mujhe meeting dekh")
+        #expect(fused.recognition(through: .nan).text == "")
     }
 }

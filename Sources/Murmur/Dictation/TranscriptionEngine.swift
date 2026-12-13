@@ -141,19 +141,25 @@ enum TranscriptionEngine {
             let task = Task {
                 func segment(_ range: CMTimeRange, _ text: AttributedString, _ isFinal: Bool,
                              _ finalizedThrough: CMTime) -> LiveTranscript.Segment {
-                    // Punctuation and spaces stay with the word before them.
+                    // Punctuation and spaces stay with the word before them; any before the
+                    // first timed word go with that word.
                     var words: [RecognizedWord] = []
+                    var lead = ""
                     for run in text.runs {
                         let part = String(text[run.range].characters)
                         if let time = run.audioTimeRange, time.start.isNumeric, time.end.isNumeric,
                            part.contains(where: { $0.isLetter || $0.isNumber }) {
-                            words.append(RecognizedWord(text: part, confidence: 0, start: time.start.seconds, end: time.end.seconds))
-                        } else if !words.isEmpty {
+                            words.append(RecognizedWord(text: lead + part, confidence: 0, start: time.start.seconds, end: time.end.seconds))
+                            lead = ""
+                        } else if words.isEmpty {
+                            lead += part
+                        } else {
                             words[words.count - 1].text += part
                         }
                     }
+                    let settled = range.end.isNumeric && finalizedThrough.isNumeric && range.end <= finalizedThrough
                     return LiveTranscript.Segment(range: range, text: String(text.characters),
-                                                  isFinal: isFinal || range.end <= finalizedThrough, words: words)
+                                                  isFinal: isFinal || settled, words: words)
                 }
                 do {
                     if let module = module as? DictationTranscriber {

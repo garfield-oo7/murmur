@@ -146,8 +146,9 @@ public struct FusedTranscript: Sendable {
     public var settledThrough: Double { min(english.through, hinglish.through) }
 
     /// The fused text for the words centered at or before `t` seconds; all of them by default.
+    /// No words for a `t` that isn't a number.
     public func recognition(through t: Double = .infinity) -> Recognition {
-        guard t.isFinite else { return WordFusion.fuse(english.words, hinglish.words) }
+        if t == .infinity { return WordFusion.fuse(english.words, hinglish.words) }
         func heard(_ word: RecognizedWord) -> Bool { (word.start + word.end) / 2 <= t }
         return WordFusion.fuse(english.words.filter(heard), hinglish.words.filter(heard))
     }
