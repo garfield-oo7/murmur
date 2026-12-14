@@ -780,6 +780,19 @@ private let vocabulary = Vocabulary(text: """
         #expect(result.lines.map(\.text) == expected)
     }
 
+    @Test func theEllipsisMovingOntoAFullLineWordStillKeepsTheLongestTail() {
+        // Two 10-character rows. "…abcdefghij" fits no row, but "…a" and "abcdefghij" do.
+        let rows = CGRect(x: 0, y: 0, width: 80, height: 45)
+        let atStart = CaretLine(caretBounds: CGRect(x: 0, y: 25, width: 1, height: 16), atLineStart: true)!
+        #expect(layout("123456789 a abcdefghij", atStart, rows, multiLine: true).lines.map(\.text)
+                == ["…a", "abcdefghij"])
+        // 5 characters after the caret, then a 10-character row: "…" pushes "bbbbb" off the first row from
+        // "…aa", but not "aa" itself.
+        let midLine = CaretLine(caretBounds: CGRect(x: 40, y: 25, width: 1, height: 16), atLineStart: false)!
+        #expect(layout("zzzzz aa bbbbb cccc", midLine, rows, multiLine: true).lines.map(\.text)
+                == ["…aa", "bbbbb cccc"])
+    }
+
     @Test func aLongCaptionIsLaidOutInAFewThousandMeasurements() {
         // TextEdit-like: 40 lines below the caret, with a 300-word caption.
         let area = CGRect(x: 0, y: 0, width: 770, height: 1010)

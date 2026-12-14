@@ -160,18 +160,18 @@ public struct InBoxLayout: Equatable, Sendable {
     private static func fit(_ words: [String], widths: [CGFloat], measure: (String) -> CGFloat) -> [String] {
         guard let last = words.last else { return [] }
         if let whole = wrap(words, widths: widths, measure: measure) { return whole }
-        // A later start fits more easily, so search for the first one that fits.
-        var best: [String]?
+        // Without the "…", a later start fits at least as easily: search for the first that fits.
         var (low, high) = (1, words.count)
         while low < high {
             let start = (low + high) / 2
+            if wrap(Array(words[start...]), widths: widths, measure: measure) != nil { high = start } else { low = start + 1 }
+        }
+        // The "…" can push a word onto the next line, so from there take the first start that fits with it.
+        for start in low..<words.count {
             if let lines = wrap(["…" + words[start]] + words[(start + 1)...], widths: widths, measure: measure) {
-                (best, high) = (lines, start)
-            } else {
-                low = start + 1
+                return lines
             }
         }
-        if let best { return best }
         // The last word alone is too long (a URL, a path): keep as much of its end as fits.
         var kept: [String] = []
         for length in 1..<last.count {
