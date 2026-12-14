@@ -91,11 +91,13 @@ final class FlowPill {
         hide(after: .milliseconds(700))
     }
 
-    /// Moves the capsule off the words drawn in a text box, or back to its place (nil).
+    /// Moves the capsule off the words drawn in a text box, or back to its place (nil). After
+    /// key-up it stays off the words until it hides, so it doesn't jump onto the text just
+    /// written; the next show puts it back.
     func avoid(_ words: CGRect?) {
         guard words != self.words else { return }
         self.words = words
-        guard let panel, panel.isVisible else { return }
+        guard words != nil || phase != .transcribing, let panel, panel.isVisible else { return }
         let before = panel.frame.origin
         position(panel)
         guard panel.frame.origin != before else { return }
