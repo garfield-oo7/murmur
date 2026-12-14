@@ -897,6 +897,7 @@ private let vocabulary = Vocabulary(text: """
     @Test func aCompletedSubroleReadDecides() {
         #expect(decide(.element(field, .secure)) == .refuse(.passwordField))
         #expect(decide(.element(field, .notSecure)) == .write)
+        #expect(decide(.element(field, .secure), answer: (field, secure: false)) == .refuse(.passwordField))
     }
 
     @Test func aFieldWithNoSubroleIsNotAPasswordField() {
@@ -1053,6 +1054,20 @@ private let vocabulary = Vocabulary(text: """
         var run = Run(focused: .element(field))
         run.onRead = { run, read in if read == .focus(2) { run.hold(field, secure: true) } }
         #expect(refusal(await run.check()) == .passwordField)
+    }
+
+    @Test func aNotSecureAnswerFromTheHoldNeverOutranksTheChecksOwnSecureRead() async {
+        // The hold's read may have asked before the check's own read did, even when it comes back after.
+        var run = Run(focused: .element(field), subroles: ["composer": [.notSecure, .secure]])
+        run.onRead = { run, read in if read == .focus(2) { run.hold(field, secure: false) } }
+        #expect(refusal(await run.check()) == .passwordField)
+        // Nor after a retry: B answers secure, focus moves away and back, and B's reads then fail.
+        var retry = Run(focused: .element(password), subroles: ["password": [.notSecure, .secure, .failed(.failure)]])
+        retry.onRead = { run, read in
+            if read == .focus(2) { run.focused = .element(search) }
+            if read == .focus(3) { run.focused = .element(password); run.hold(password, secure: false) }
+        }
+        #expect(refusal(await retry.check()) == .passwordField)
     }
 
     @Test func anAnswerFromTheHoldAboutAnotherFieldDoesNotDecide() async {

@@ -72,13 +72,15 @@ public enum WriteSafety {
     /// A completed answer on whether `element` is a password field.
     public typealias Answer<Element> = (element: Element, secure: Bool)
 
-    /// With no focused element, any answer but a timeout writes (as today). For a field, the
-    /// newest of `answers` about it decides (the read's own included); without one, a failed
-    /// subrole read writes unless it timed out.
+    /// With no focused element, any answer but a timeout writes (as today). A completed secure
+    /// read refuses. Otherwise the newest of `answers` about the field decides (the read's own
+    /// included); without one, a failed subrole read writes unless it timed out.
     public static func decide<Element>(_ reads: Reads<Element>, answers: [Answer<Element>]) -> Decision {
         switch reads {
         case .noElement(let error):
             return answered(error) ? .write : .refuse(.unconfirmedField)
+        case .element(_, .secure):
+            return .refuse(.passwordField)
         case .element(let element, let subrole):
             if let newest = answers.last(where: { $0.element == element }) ?? reads.answer {
                 return newest.secure ? .refuse(.passwordField) : .write
@@ -102,7 +104,8 @@ public enum WriteSafety {
     /// which must still be that field in that app. If not (`moved`), the space is dropped and the
     /// checks start over; a second change refuses. Every completed answer, from these reads or
     /// the hold (`verdict`, new when its stamp is), counts in the order it came in: the newest
-    /// one about the field decides.
+    /// one about the field decides. The hold's read may have asked before these did, so its
+    /// "not secure" counts only for a field these reads have no answer about.
     public nonisolated(nonsending) static func check<App: Equatable, Element: Equatable>(
         frontmost: () -> App?,
         focused: nonisolated(nonsending) (App?) async -> Focus<Element>,
@@ -112,11 +115,12 @@ public enum WriteSafety {
         moved: (_ from: (app: App?, focus: Focus<Element>), _ to: (app: App?, focus: Focus<Element>)) -> Void
     ) async -> Check<App, Element> {
         var answers: [Answer<Element>] = []
+        var readFields: [Element] = []
         var stamp: Int?
         func takeHold() {
             guard let held = verdict(), held.stamp != stamp else { return }
             stamp = held.stamp
-            answers.append((held.element, held.secure))
+            if held.secure || !readFields.contains(held.element) { answers.append((held.element, held.secure)) }
         }
         /// The focused field's subrole; a hold answer that came while it was out counts as older.
         nonisolated(nonsending) func read(_ focus: Focus<Element>) async -> Reads<Element> {
@@ -126,7 +130,10 @@ public enum WriteSafety {
             case .element(let element):
                 let reads = Reads.element(element, await subrole(element))
                 takeHold()
-                if let answer = reads.answer { answers.append(answer) }
+                if let answer = reads.answer {
+                    answers.append(answer)
+                    readFields.append(element)
+                }
                 return reads
             }
         }
