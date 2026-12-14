@@ -782,6 +782,10 @@ private let vocabulary = Vocabulary(text: """
         let single = layout(long, line, emptyT3, multiLine: false, hasBackdrop: true)
         #expect(single.frame == emptyT3 && single.lines.count == 1 && single.lines[0].text.hasPrefix("…"))
         #expect(single.backdrop == CGRect(x: 0, y: 0, width: 770, height: 25) && single.topCornerRadius == 0)
+        // A caret's line taller than a tight field's area leaves the window the area.
+        let tight = CGRect(x: 0, y: 0, width: 200, height: 18)
+        let caretLine = try #require(CaretLine(caretBounds: CGRect(x: 0, y: 1, width: 1, height: 16), atLineStart: true))
+        #expect(layout(long, caretLine, tight, hasBackdrop: true).frame == tight)
         // Text in the field means no backdrop: the words stay on the lines from the caret down.
         let caret = try #require(CaretLine(caretBounds: ax(954, 1072, 0, 18), atLineStart: false))
         let area = ax(657, 1019, 770, 75)

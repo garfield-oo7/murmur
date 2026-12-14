@@ -114,7 +114,7 @@ public struct InBoxLayout: Equatable, Sendable {
                           height: CGFloat(1 + shift) * lineHeight + grownPadding)
         topCornerRadius = grownPadding
         frame = textArea
-        frame.size.height = max(textArea.height, backdrop.maxY)
+        if shift > 0 { frame.size.height = max(textArea.height, backdrop.maxY) }
     }
 
     /// The settled and pending words as one caption, spaced as the pill's caption spaces them.
