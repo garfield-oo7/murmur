@@ -171,7 +171,8 @@ final class FlowPill {
         if let words {
             let capsule = CGRect(origin: CGPoint(x: frame.midX - PillView.capsuleSize.width / 2, y: y + 14),
                                  size: PillView.capsuleSize)
-            y = InBoxLayout.capsule(capsule, clearOf: words, screen: frame).minY - 14
+            // Below the words may overlap the Dock: the pill stays down rather than climbing with them.
+            y = InBoxLayout.capsule(capsule, clearOf: words, screen: screen.frame).minY - 14
         }
         panel.setFrameOrigin(CGPoint(x: frame.midX - Self.panelSize.width / 2, y: y))
     }
