@@ -1,3 +1,4 @@
+import ApplicationServices
 import CoreMedia
 import Foundation
 import Testing
@@ -741,5 +742,82 @@ private let vocabulary = Vocabulary(text: """
         #expect(InBoxLayout.caption(settled: "", pending: " hello") == "hello")
         #expect(InBoxLayout.caption(settled: "Hello", pending: "world") == "Hello world")
         #expect(InBoxLayout.caption(settled: "Hello ", pending: " world") == "Hello world")
+    }
+}
+
+@Suite struct WriteSafetyTests {
+    /// A focused element: the app's pid and which of its fields.
+    private struct Field: Equatable { var pid: Int32, id: String }
+    private typealias Reads = WriteSafety.Reads<Field>
+    private let field = Field(pid: 1, id: "composer")
+
+    private func decide(_ reads: Reads, verdict: (Field, secure: Bool)? = nil) -> WriteSafety.Decision {
+        WriteSafety.decide(reads, verdict: verdict.map { WriteSafety.Verdict(element: $0.0, secure: $0.secure) })
+    }
+
+    @Test func aCompletedSubroleReadDecides() {
+        #expect(decide(.element(field, .secure)) == .refuse(.passwordField))
+        #expect(decide(.element(field, .notSecure)) == .write)
+        // A completed read wins over an older verdict either way.
+        #expect(decide(.element(field, .notSecure), verdict: (field, secure: true)) == .write)
+        #expect(decide(.element(field, .secure), verdict: (field, secure: false)) == .refuse(.passwordField))
+    }
+
+    @Test func aFieldWithNoSubroleIsNotAPasswordField() {
+        #expect(decide(.element(field, .failed(.noValue))) == .write)
+        #expect(decide(.element(field, .failed(.attributeUnsupported))) == .write)
+    }
+
+    @Test func anAppThatSaysNoFieldHasFocusGetsTheText() {
+        #expect(decide(.noElement(.noValue)) == .write)
+        #expect(decide(.noElement(.attributeUnsupported)) == .write)
+        #expect(decide(.noElement(.success)) == .write) // answered with something that isn't an element
+    }
+
+    @Test func aTimeoutWritesOnlyIntoTheFieldTheHoldFoundNotSecure() {
+        let timeout = Reads.element(field, .failed(.cannotComplete))
+        #expect(decide(timeout, verdict: (field, secure: false)) == .write)
+        #expect(decide(timeout, verdict: (field, secure: true)) == .refuse(.passwordField))
+        #expect(decide(timeout) == .refuse(.unconfirmedField))
+        #expect(decide(timeout, verdict: (Field(pid: 1, id: "search"), secure: false)) == .refuse(.unconfirmedField))
+        #expect(decide(timeout, verdict: (Field(pid: 2, id: "composer"), secure: false)) == .refuse(.unconfirmedField))
+    }
+
+    @Test func noFocusedElementAfterATimeoutIsRefusedWhateverTheVerdict() {
+        #expect(decide(.noElement(.cannotComplete)) == .refuse(.unconfirmedField))
+        #expect(decide(.noElement(.cannotComplete), verdict: (field, secure: false)) == .refuse(.unconfirmedField))
+    }
+
+    /// Every other error leaves the question open, like a timeout.
+    @Test(arguments: [AXError.failure, .illegalArgument, .invalidUIElement, .invalidUIElementObserver, .cannotComplete,
+                      .actionUnsupported, .notificationUnsupported, .notImplemented, .notificationAlreadyRegistered,
+                      .notificationNotRegistered, .apiDisabled, .parameterizedAttributeUnsupported, .notEnoughPrecision])
+    func otherErrorsCountAsNoAnswer(error: AXError) {
+        #expect(decide(.noElement(error)) == .refuse(.unconfirmedField))
+        #expect(decide(.element(field, .failed(error))) == .refuse(.unconfirmedField))
+        #expect(decide(.element(field, .failed(error)), verdict: (field, secure: false)) == .write)
+        #expect(decide(.element(field, .failed(error)), verdict: (field, secure: true)) == .refuse(.passwordField))
+    }
+
+    @Test func typingGoesOnOnlyInTheSameFieldWhileItIsNotSecure() {
+        #expect(WriteSafety.mayKeepTyping(into: field, now: .element(field, .notSecure)))
+        #expect(WriteSafety.mayKeepTyping(into: field, now: .element(field, .failed(.attributeUnsupported))))
+        #expect(!WriteSafety.mayKeepTyping(into: field, now: .element(field, .secure)))
+        #expect(!WriteSafety.mayKeepTyping(into: field, now: .element(field, .failed(.cannotComplete))))
+        #expect(!WriteSafety.mayKeepTyping(into: field, now: .element(Field(pid: 1, id: "search"), .notSecure)))
+        #expect(!WriteSafety.mayKeepTyping(into: field, now: .noElement(.noValue)))
+    }
+
+    @Test func typingWithNoFocusedFieldStopsWhenOneAppearsOrTheAppStopsAnswering() {
+        #expect(WriteSafety.mayKeepTyping(into: Field?.none, now: .noElement(.noValue)))
+        #expect(!WriteSafety.mayKeepTyping(into: nil, now: .element(field, .notSecure)))
+        #expect(!WriteSafety.mayKeepTyping(into: Field?.none, now: .noElement(.cannotComplete)))
+    }
+
+    @Test func aClipboardChangedOnceIsSavedAgainAndTwiceIsLeftAlone() {
+        #expect(WriteSafety.clipboardStep(changed: false, retried: false) == .write)
+        #expect(WriteSafety.clipboardStep(changed: true, retried: false) == .snapshotAgain)
+        #expect(WriteSafety.clipboardStep(changed: false, retried: true) == .write)
+        #expect(WriteSafety.clipboardStep(changed: true, retried: true) == .leaveIt)
     }
 }

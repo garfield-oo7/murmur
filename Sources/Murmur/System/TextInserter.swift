@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
+import MurmurCore
 import os
 
 /// Puts dictated text at the text cursor of the frontmost app.
@@ -25,16 +26,36 @@ enum TextInserter {
     enum Failure: Error, LocalizedError {
         case notTrusted
         case secureInput
+        case passwordField
+        case unconfirmedField
+        case clipboardChanged
+        case stoppedTyping(after: Int)
         case accessibilityRejected(AXError)
+        case accessibilityNoAnswer
 
         var errorDescription: String? {
             switch self {
             case .notTrusted: "Murmur needs Accessibility access to type into other apps."
             case .secureInput: "A password field or secure terminal is blocking typed input. The text is in Murmur's menu."
+            case .passwordField: "The focused field is a password field. The text is in Murmur's menu."
+            case .unconfirmedField: "Murmur couldn't confirm the field: the app didn't answer. The text is in Murmur's menu."
+            case .clipboardChanged: "The clipboard kept changing, so Murmur left it as it was. The text is in Murmur's menu."
+            case .stoppedTyping(let count): "Typing stopped after \(count) characters because the field changed. The whole text is in Murmur's menu."
             case .accessibilityRejected(let e): "The app didn't accept the text (AX error \(e.rawValue))."
+            case .accessibilityNoAnswer: "The app didn't answer, so the text may not have gone in. It is in Murmur's menu."
             }
         }
     }
+
+    /// The focused element, and the app it belongs to.
+    nonisolated struct Field: Equatable, @unchecked Sendable { // AXUIElement can be used from any thread.
+        let pid: pid_t
+        let element: AXUIElement
+
+        static func == (a: Field, b: Field) -> Bool { a.pid == b.pid && CFEqual(a.element, b.element) }
+    }
+
+    typealias Verdict = WriteSafety.Verdict<Field>
 
     static let methodKey = "insertionMethod"
     static var method: Method {
@@ -44,8 +65,11 @@ enum TextInserter {
     private static let log = Logger(subsystem: "io.github.garfield-oo7.Murmur", category: "insert")
 
     /// `hotkey`: the dictation shortcut's modifiers, which may still be down at release.
-    /// `releasedAt`: when the shortcut was released, for the log.
-    static func insert(_ text: String, holding hotkey: CGEventFlags, releasedAt: ContinuousClock.Instant) async throws {
+    /// `releasedAt`: when the shortcut was released, for the log. `verdict`: the last answer
+    /// during the hold on whether the focused field is a password field. `willWrite` runs
+    /// right before the first write, after every check.
+    static func insert(_ text: String, holding hotkey: CGEventFlags, releasedAt: ContinuousClock.Instant,
+                       verdict: Verdict?, willWrite: () -> Void) async throws {
         guard AXIsProcessTrusted() else { throw Failure.notTrusted }
         // Secure Event Input (password fields, Terminal's Secure Keyboard Entry) drops
         // synthesized key events, so paste and typing would silently do nothing.
@@ -54,26 +78,91 @@ enum TextInserter {
         let waitStart = ContinuousClock.now
         await waitForModifierRelease(holding: hotkey)
         let modifierWait = ContinuousClock.now - waitStart
-        let text = withLeadingSpaceIfNeeded(text)
         let app = NSWorkspace.shared.frontmostApplication?.localizedName ?? "?"
 
+        var inserted = text
         switch method {
         case .paste:
-            await paste(text)
+            inserted = try await paste(text, verdict: verdict, spaced: false, willWrite: willWrite)
         case .type:
-            await type(text)
+            inserted = try await type(text, verdict: verdict, willWrite: willWrite)
         case .accessibility:
+            let target = try await checkedField(for: text, verdict: verdict, spaced: false)
+            inserted = target.text
             do {
-                try setSelectedText(text)
-            } catch {
-                log.notice("AX insert failed in \(app, privacy: .public) (\(error, privacy: .public)); pasting instead")
-                await paste(text)
+                try setSelectedText(target.text, in: target.field, willWrite: willWrite)
+            } catch Failure.accessibilityRejected(let error) {
+                log.notice("AX insert failed in \(app, privacy: .public) (AX error \(error.rawValue, privacy: .public)); pasting instead")
+                // The field didn't take the text, so its space is already worked out.
+                inserted = try await paste(target.text, verdict: verdict, spaced: true, willWrite: willWrite)
             }
         }
         log.notice("""
-            inserted \(text.count) chars into \(app, privacy: .public) via \(method.rawValue, privacy: .public), \
+            inserted \(inserted.count) chars into \(app, privacy: .public) via \(method.rawValue, privacy: .public), \
             modifier wait \(ms(modifierWait), privacy: .public), key-up→sent \(ms(ContinuousClock.now - releasedAt), privacy: .public)
             """)
+    }
+
+    // MARK: Checks before writing
+
+    /// The field to write into, and the text with its leading space.
+    nonisolated private struct Target: @unchecked Sendable {
+        let field: Field?
+        let text: String
+    }
+
+    /// Reads the focused field off the main actor and refuses a password field, or a field
+    /// the app doesn't answer for that no read during the hold vouched for. Then adds the
+    /// leading space, unless `spaced`.
+    private static func checkedField(for text: String, verdict: Verdict?, spaced: Bool) async throws -> Target {
+        let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let (reads, decision, target) = await Task.detached {
+            let reads = pid.map(focus) ?? .noElement(.noValue)
+            let decision = WriteSafety.decide(reads, verdict: verdict)
+            let field: Field? = if case .element(let field, _) = reads { field } else { nil }
+            // The space is read only for a field that may be written to.
+            let spaced = spaced || decision != .write ? text : withLeadingSpaceIfNeeded(text, in: field)
+            return (reads, decision, Target(field: field, text: spaced))
+        }.value
+        guard case .refuse(let refusal) = decision else { return target }
+        log.notice("not writing: \(String(describing: refusal), privacy: .public), \(describe(reads), privacy: .public)")
+        throw refusal == .passwordField ? Failure.passwordField : Failure.unconfirmedField
+    }
+
+    /// The reads for the log, without the element.
+    nonisolated private static func describe(_ reads: WriteSafety.Reads<Field>) -> String {
+        switch reads {
+        case .noElement(let error): "no focused element (AX error \(error.rawValue))"
+        case .element(let field, .failed(let error)): "pid \(field.pid): subrole AX error \(error.rawValue)"
+        case .element(let field, let subrole): "pid \(field.pid): \(subrole)"
+        }
+    }
+
+    /// The focused element of the app with `pid` and whether it is a password field. Each
+    /// read waits at most 0.25 s; a focused-element read that times out is tried once more.
+    /// The limit is set on the app's element, never the system-wide one, which would set it
+    /// for every app.
+    nonisolated private static func focus(pid: pid_t) -> WriteSafety.Reads<Field> {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        var focused: CFTypeRef?
+        var result = AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &focused)
+        if result == .cannotComplete {
+            result = AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &focused)
+        }
+        guard result == .success, let focused, CFGetTypeID(focused) == AXUIElementGetTypeID() else {
+            return .noElement(result)
+        }
+        let element = focused as! AXUIElement
+        AXUIElementSetMessagingTimeout(element, 0.25)
+        var subrole: CFTypeRef?
+        let subroleResult = AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subrole)
+        // The element's own pid, as the verdict has it: an app may serve it from a helper process.
+        var owner = pid
+        AXUIElementGetPid(element, &owner)
+        let field = Field(pid: owner, element: element)
+        guard subroleResult == .success else { return .element(field, .failed(subroleResult)) }
+        return .element(field, subrole as? String == kAXSecureTextFieldSubrole ? .secure : .notSecure)
     }
 
     // MARK: Paste
@@ -87,11 +176,35 @@ enum TextInserter {
         await pendingRestore?.value
     }
 
-    private static func paste(_ text: String) async {
+    /// Checks the field, then pastes through the clipboard and puts the user's clipboard
+    /// back. Returns the text pasted.
+    private static func paste(_ text: String, verdict: Verdict?, spaced: Bool, willWrite: () -> Void) async throws -> String {
         await clipboardRestored()
         let pasteboard = NSPasteboard.general
-        let saved = snapshot(pasteboard)
+        var retried = false
+        while true {
+            let change = pasteboard.changeCount
+            let saved = snapshot(pasteboard)
+            let target = try await checkedField(for: text, verdict: verdict, spaced: spaced)
+            switch WriteSafety.clipboardStep(changed: pasteboard.changeCount != change, retried: retried) {
+            case .write:
+                try write(target.text, to: pasteboard, restoring: saved, willWrite: willWrite)
+                return target.text
+            case .snapshotAgain:
+                log.notice("clipboard changed while checking the field; saving it again")
+                retried = true
+            case .leaveIt:
+                throw Failure.clipboardChanged
+            }
+        }
+    }
 
+    /// The last checks and the write, with no suspension point, so nothing changes between
+    /// them: Secure Event Input, then the clipboard swap and ⌘V.
+    private static func write(_ text: String, to pasteboard: NSPasteboard, restoring saved: Snapshot,
+                              willWrite: () -> Void) throws {
+        guard !IsSecureEventInputEnabled() else { throw Failure.secureInput }
+        willWrite()
         pasteboard.clearContents()
         let item = NSPasteboardItem()
         item.setString(text, forType: .string)
@@ -133,12 +246,28 @@ enum TextInserter {
 
     // MARK: Typing
 
-    private static func type(_ text: String) async {
+    /// Checks the field, then types the text in chunks, checking before each later chunk
+    /// that the same field still has focus and secure input is off. Returns the text typed.
+    private static func type(_ text: String, verdict: Verdict?, willWrite: () -> Void) async throws -> String {
+        let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let target = try await checkedField(for: text, verdict: verdict, spaced: false)
         let source = CGEventSource(stateID: .privateState)
-        let units = Array(text.utf16)
+        let units = Array(target.text.utf16)
         // Some apps truncate long unicode strings per event; ~20 UTF-16 units is safe.
         var start = 0
         while start < units.count {
+            if start > 0 {
+                let now = await Task.detached { pid.map(focus) ?? .noElement(.noValue) }.value
+                guard !IsSecureEventInputEnabled(), NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+                      WriteSafety.mayKeepTyping(into: target.field, now: now) else {
+                    let typed = String(decoding: units[..<start], as: UTF16.self).count
+                    log.notice("stopped typing after \(typed) chars, \(describe(now), privacy: .public)")
+                    throw Failure.stoppedTyping(after: typed)
+                }
+            } else {
+                guard !IsSecureEventInputEnabled() else { throw Failure.secureInput }
+                willWrite()
+            }
             var end = min(start + 20, units.count)
             // Don't split a surrogate pair.
             if end < units.count, UTF16.isTrailSurrogate(units[end]) { end -= 1 }
@@ -152,6 +281,7 @@ enum TextInserter {
             start = end
             try? await Task.sleep(for: .milliseconds(5))
         }
+        return target.text
     }
 
     // MARK: Accessibility
@@ -164,18 +294,27 @@ enum TextInserter {
         return (value as! AXUIElement)
     }
 
-    private static func setSelectedText(_ text: String) throws {
-        guard let element = focusedElement() else { throw Failure.accessibilityRejected(.noValue) }
-        let result = AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, text as CFTypeRef)
-        guard result == .success else { throw Failure.accessibilityRejected(result) }
+    /// Sets the selected text of the field just checked. A field that didn't answer may or
+    /// may not have taken the text, so that is never retried as a paste.
+    private static func setSelectedText(_ text: String, in field: Field?, willWrite: () -> Void) throws {
+        guard let field else { throw Failure.accessibilityRejected(.noValue) }
+        guard !IsSecureEventInputEnabled() else { throw Failure.secureInput }
+        // The check left a 0.25 s limit on this element; a set gets the default (~6 s).
+        AXUIElementSetMessagingTimeout(field.element, 0)
+        willWrite()
+        switch AXUIElementSetAttributeValue(field.element, kAXSelectedTextAttribute as CFString, text as CFTypeRef) {
+        case .success: return
+        case .cannotComplete: throw Failure.accessibilityNoAnswer
+        case let result: throw Failure.accessibilityRejected(result)
+        }
     }
 
     /// Adds a space when the caret sits right after a word, so consecutive dictations
     /// don't run together. Best effort: only when the app exposes its text via AX.
-    private static func withLeadingSpaceIfNeeded(_ text: String) -> String {
+    nonisolated private static func withLeadingSpaceIfNeeded(_ text: String, in field: Field?) -> String {
         guard let first = text.unicodeScalars.first,
               !CharacterSet.punctuationCharacters.contains(first),
-              let element = focusedElement() else { return text }
+              let element = field?.element else { return text }
 
         var rangeValue: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &rangeValue) == .success,

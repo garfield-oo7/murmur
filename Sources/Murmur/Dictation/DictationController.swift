@@ -60,7 +60,11 @@ final class DictationController {
     /// text shows only from it. Nil after key-down, key-up or a focus change until a read
     /// answers.
     @ObservationIgnored private var confirmed: ConfirmedAnchor?
-    /// Re-reads `confirmed` until the recording ends.
+    /// The last completed answer on whether the focused element is a password field, kept
+    /// for the whole dictation (key-up included): at release it lets a field that is slow to
+    /// answer still get its text.
+    @ObservationIgnored private var verdict: TextInserter.Verdict?
+    /// Re-reads `confirmed` and `verdict` until the recording ends.
     @ObservationIgnored private var anchorTask: Task<Void, Never>?
     /// The latest live text from the session.
     @ObservationIgnored private var liveCaption = (settled: "", pending: "")
@@ -117,6 +121,7 @@ final class DictationController {
         // Above the waveform with no waveform shows nothing.
         if placement == .pill, !pill.isEnabled { placement = .off }
         confirmed = nil
+        verdict = nil
         liveCaption = ("", "")
         // The last recording's panel may still be fading out.
         cursorCaption.hide()
@@ -128,7 +133,8 @@ final class DictationController {
                 if self.logsTranscripts { Self.log.notice("live: \(settled, privacy: .public) [\(pending, privacy: .public)]") }
             }
         }
-        if placement != .off { trackAnchor(of: session) }
+        // Also with live text off, for the password-field check at release.
+        trackAnchor(of: session)
         // The mic needs ~0.25 s to deliver audio; the sound and the bars coming alive
         // mean "go ahead and speak".
         session.onMicLive = { [weak self, weak session] in
@@ -266,7 +272,7 @@ final class DictationController {
         anchorTask?.cancel()
         // The box reads only log for now (to measure apps before the words are drawn in the
         // box); the panel still shows where the other reads put it.
-        let reads: TextAnchor.Reads = placement == .pill ? .secureOnly : .box
+        let reads: TextAnchor.Reads = placement == .pill || placement == .off ? .secureOnly : .box
         anchorTask = Task {
             while !Task.isCancelled {
                 let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
@@ -276,6 +282,12 @@ final class DictationController {
                         ?? TextAnchor.Read(anchor: .noField, element: nil)
                 }.value
                 guard !Task.isCancelled, self.session === session else { return }
+                // Only a completed subrole read changes the verdict; a timeout leaves it.
+                var owner: pid_t = 0
+                if let element = read.element, let secure = read.subroleSecure,
+                   AXUIElementGetPid(element, &owner) == .success {
+                    self.verdict = TextInserter.Verdict(element: TextInserter.Field(pid: owner, element: element), secure: secure)
+                }
                 guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
                     // Read from an app that has lost focus since: read the new one now.
                     self.confirmed = nil
@@ -324,7 +336,8 @@ final class DictationController {
 
     private func insert(_ text: String, releasedAt: ContinuousClock.Instant) async throws {
         do {
-            try await TextInserter.insert(text, holding: hotkeyModifiers, releasedAt: releasedAt)
+            try await TextInserter.insert(text, holding: hotkeyModifiers, releasedAt: releasedAt, verdict: verdict,
+                                          willWrite: {})
         } catch TextInserter.Failure.notTrusted {
             throw DictationError.accessibilityNotAllowed
         }
