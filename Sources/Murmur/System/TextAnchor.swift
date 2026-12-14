@@ -257,9 +257,9 @@ nonisolated enum TextAnchor: Equatable, Sendable {
             textArea = textArea.intersection(appKit(frame))
         }
         facts.append("area \(describe(textArea))")
-        // Only a text area wraps for sure: text fields, combo boxes and search fields keep one
-        // line, and an editable web page can be either.
-        let multiLine = role == kAXTextAreaRole
+        // Text areas and editable web pages (whole-page editors) wrap; text fields, combo boxes
+        // and search fields keep one line.
+        let multiLine = role == kAXTextAreaRole || role == "AXWebArea"
         facts.append(multiLine ? "multi-line" : "single-line")
         guard !textArea.isNull, textArea.encloses(line.caret) else { return rejected("caret outside the text area") }
 
