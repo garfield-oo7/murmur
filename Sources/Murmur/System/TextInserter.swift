@@ -83,18 +83,18 @@ enum TextInserter {
         var inserted = text
         switch method {
         case .paste:
-            inserted = try await paste(text, verdict: verdict, spaced: false, willWrite: willWrite)
+            inserted = try await paste(text, verdict: verdict, willWrite: willWrite)
         case .type:
             inserted = try await type(text, verdict: verdict, willWrite: willWrite)
         case .accessibility:
-            let target = try await checkedField(for: text, verdict: verdict, spaced: false)
+            let target = try await checkedField(for: text, verdict: verdict)
             inserted = target.text
             do {
                 try setSelectedText(target.text, in: target.field, willWrite: willWrite)
             } catch Failure.accessibilityRejected(let error) {
                 log.notice("AX insert failed in \(app, privacy: .public) (AX error \(error.rawValue, privacy: .public)); pasting instead")
-                // The field didn't take the text, so its space is already worked out.
-                inserted = try await paste(target.text, verdict: verdict, spaced: true, willWrite: willWrite)
+                // Focus may have moved meanwhile: the paste works out the space for its own field.
+                inserted = try await paste(text, verdict: verdict, willWrite: willWrite)
             }
         }
         log.notice("""
@@ -114,13 +114,13 @@ enum TextInserter {
 
     /// Reads the focused field off the main actor and refuses a password field, or a field
     /// the app doesn't answer for that no read during the hold vouched for. Then adds the
-    /// leading space, unless `spaced`, and checks the same field still has focus.
-    private static func checkedField(for text: String, verdict: () -> Verdict?, spaced: Bool) async throws -> Target {
+    /// leading space and checks the same field still has focus.
+    private static func checkedField(for text: String, verdict: () -> Verdict?) async throws -> Target {
         let check = await WriteSafety.check(
             frontmost: { NSWorkspace.shared.frontmostApplication?.processIdentifier },
             focused: { pid in await Task.detached { pid.map(focused) ?? .noElement(.noValue) }.value },
             subrole: { field in await Task.detached { subrole(of: field) }.value },
-            spaced: { field in spaced ? text : await Task.detached { withLeadingSpaceIfNeeded(text, in: field) }.value },
+            spaced: { field in await Task.detached { withLeadingSpaceIfNeeded(text, in: field) }.value },
             verdict: verdict,
             moved: { from, to in
                 log.notice("""
@@ -212,14 +212,14 @@ enum TextInserter {
 
     /// Checks the field, then pastes through the clipboard and puts the user's clipboard
     /// back. Returns the text pasted.
-    private static func paste(_ text: String, verdict: () -> Verdict?, spaced: Bool, willWrite: () -> Void) async throws -> String {
+    private static func paste(_ text: String, verdict: () -> Verdict?, willWrite: () -> Void) async throws -> String {
         await clipboardRestored()
         let pasteboard = NSPasteboard.general
         var retried = false
         while true {
             let change = pasteboard.changeCount
             let saved = snapshot(pasteboard)
-            let target = try await checkedField(for: text, verdict: verdict, spaced: spaced)
+            let target = try await checkedField(for: text, verdict: verdict)
             switch WriteSafety.clipboardStep(changed: pasteboard.changeCount != change, retried: retried) {
             case .write:
                 try write(target.text, to: pasteboard, restoring: saved, willWrite: willWrite)
@@ -283,7 +283,7 @@ enum TextInserter {
     /// Checks the field, then types the text in chunks, checking before each later chunk
     /// that the field checked still has focus and secure input is off. Returns the text typed.
     private static func type(_ text: String, verdict: () -> Verdict?, willWrite: () -> Void) async throws -> String {
-        let target = try await checkedField(for: text, verdict: verdict, spaced: false)
+        let target = try await checkedField(for: text, verdict: verdict)
         let pid = target.pid
         let source = CGEventSource(stateID: .privateState)
         let units = Array(target.text.utf16)
