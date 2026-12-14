@@ -981,6 +981,16 @@ private let vocabulary = Vocabulary(text: """
         #expect(run.spacedFor.isEmpty)
     }
 
+    @Test func aPasswordVerdictThatArrivesDuringTheSecondReadDecides() async {
+        // The first read finds the field not secure; the hold then finds it secure (a "show password"
+        // toggle) while the read after the space is out, and that read fails.
+        var run = Run([(1, .element(field, .notSecure)), (1, .element(field, .failed(.failure)))])
+        run.onRead = { run, index in
+            if index == 1 { run.verdict = WriteSafety.Verdict(element: field, secure: true) }
+        }
+        #expect(refusal(await run.check()) == .passwordField)
+    }
+
     @Test func aFieldThatBecomesAPasswordFieldDuringTheSpaceReadIsRefused() async {
         var run = Run([(1, .element(field, .notSecure)), (1, .element(field, .secure))])
         #expect(refusal(await run.check()) == .passwordField)

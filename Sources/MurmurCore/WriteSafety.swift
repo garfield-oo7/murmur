@@ -94,12 +94,14 @@ public enum WriteSafety {
         for _ in 0..<2 {
             let app = frontmost()
             let reads = await focus(app)
-            if case .refuse(let refusal) = decide(reads, verdict: verdict()) { return .refuse(refusal, reads: reads) }
+            let held = verdict()
+            if case .refuse(let refusal) = decide(reads, verdict: held) { return .refuse(refusal, reads: reads) }
             let text = await spaced(reads.element)
             last = await focus(app)
             guard frontmost() == app, last.element == reads.element else { continue }
-            // The first read's answer, if it completed, is newer than the hold's.
-            switch decide(last, verdict: reads.verdict ?? verdict()) {
+            // The newest answer: the hold's if it came during these reads, else the first read's if it completed.
+            let now = verdict()
+            switch decide(last, verdict: now != held ? now : reads.verdict ?? now) {
             case .write: return .write(app: app, element: reads.element, text: text)
             case .refuse(let refusal): return .refuse(refusal, reads: last)
             }
