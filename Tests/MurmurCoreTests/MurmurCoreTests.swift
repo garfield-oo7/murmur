@@ -788,14 +788,13 @@ private let vocabulary = Vocabulary(text: """
         #expect(decide(.noElement(.cannotComplete), verdict: (field, secure: false)) == .refuse(.unconfirmedField))
     }
 
-    /// Every other error leaves the question open, like a timeout.
-    @Test(arguments: [AXError.failure, .illegalArgument, .invalidUIElement, .invalidUIElementObserver, .cannotComplete,
+    /// Every error but a timeout is an answer: apps without Accessibility support keep getting the text.
+    @Test(arguments: [AXError.failure, .illegalArgument, .invalidUIElement, .invalidUIElementObserver,
                       .actionUnsupported, .notificationUnsupported, .notImplemented, .notificationAlreadyRegistered,
                       .notificationNotRegistered, .apiDisabled, .parameterizedAttributeUnsupported, .notEnoughPrecision])
-    func otherErrorsCountAsNoAnswer(error: AXError) {
-        #expect(decide(.noElement(error)) == .refuse(.unconfirmedField))
-        #expect(decide(.element(field, .failed(error))) == .refuse(.unconfirmedField))
-        #expect(decide(.element(field, .failed(error)), verdict: (field, secure: false)) == .write)
+    func otherErrorsWriteAsToday(error: AXError) {
+        #expect(decide(.noElement(error)) == .write)
+        #expect(decide(.element(field, .failed(error))) == .write)
         #expect(decide(.element(field, .failed(error)), verdict: (field, secure: true)) == .refuse(.passwordField))
     }
 

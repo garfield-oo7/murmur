@@ -41,8 +41,8 @@ public enum WriteSafety {
     }
 
     /// A completed "not a password field" (a subrole that isn't secure, or none, or no
-    /// focused element at all, as today) writes. A read that didn't answer writes only into
-    /// the very field a completed read during the hold found not secure.
+    /// focused element at all, as today) writes. When the subrole read fails, a completed read
+    /// during the hold about the same field decides; without one, only a timeout refuses.
     public static func decide<Element>(_ reads: Reads<Element>, verdict: Verdict<Element>?) -> Decision {
         switch reads {
         case .noElement(let error):
@@ -52,9 +52,8 @@ public enum WriteSafety {
         case .element(_, .notSecure):
             return .write
         case .element(let element, .failed(let error)):
-            if answered(error) { return .write }
-            guard let verdict, verdict.element == element else { return .refuse(.unconfirmedField) }
-            return verdict.secure ? .refuse(.passwordField) : .write
+            if let verdict, verdict.element == element { return verdict.secure ? .refuse(.passwordField) : .write }
+            return answered(error) ? .write : .refuse(.unconfirmedField)
         }
     }
 
@@ -88,16 +87,12 @@ public enum WriteSafety {
         !changed ? .write : retried ? .leaveIt : .snapshotAgain
     }
 
-    /// Whether a failed read still answered: the app says the attribute has no value or
-    /// isn't supported. Any other failure, a timeout above all, leaves the question open.
+    /// Whether a failed read still answered. Only a timeout leaves the question open: apps
+    /// without Accessibility support fail every read with other errors and are pasted into
+    /// today, so those keep writing (a real password field turns Secure Event Input on, which
+    /// is checked right before the paste).
     static func answered(_ error: AXError) -> Bool {
-        switch error {
-        case .success, .noValue, .attributeUnsupported: true
-        case .cannotComplete, .failure, .illegalArgument, .invalidUIElement, .invalidUIElementObserver,
-             .actionUnsupported, .notificationUnsupported, .notImplemented, .notificationAlreadyRegistered,
-             .notificationNotRegistered, .apiDisabled, .parameterizedAttributeUnsupported, .notEnoughPrecision: false
-        @unknown default: false
-        }
+        error != .cannotComplete
     }
 }
 
