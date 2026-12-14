@@ -89,6 +89,9 @@ final class HotkeyManager {
     private(set) var shortcut: Shortcut
     private(set) var isHeld = false
     private(set) var registrationStatus: OSStatus?
+    /// Murmur's deletes in flight. While it deletes words it typed with ⌫, the ⌫ and Esc
+    /// hotkeys are off, so its own ⌫ reaches the app instead of starting over.
+    @ObservationIgnored private var cancelKeySuspensions = 0
 
     @ObservationIgnored var onPress: (() -> Void)?
     @ObservationIgnored var onRelease: (() -> Void)?
@@ -153,7 +156,8 @@ final class HotkeyManager {
     /// Esc (cancel) and ⌫ (start over) only work while the dictation key is held, so
     /// they're hotkeys just for that window. Registered with and without the shortcut's
     /// modifiers, since those are usually still down.
-    private func setCancelKeyActive(_ active: Bool) {
+    private func updateCancelKeys() {
+        let active = isHeld && cancelKeySuspensions == 0
         if active, cancelRefs.isEmpty {
             for (key, hotkeyID) in [(kVK_Escape, Self.cancelID), (kVK_Delete, Self.restartID)] {
                 for modifiers in [0, shortcut.modifiers] {
@@ -170,6 +174,12 @@ final class HotkeyManager {
         }
     }
 
+    /// Turns the ⌫ and Esc hotkeys off (true) or back on (false) for one delete.
+    func suspendCancelKeys(_ suspend: Bool) {
+        cancelKeySuspensions = max(0, cancelKeySuspensions + (suspend ? 1 : -1))
+        updateCancelKeys()
+    }
+
     /// Temporarily releases the shortcut, e.g. while recording a new one in Settings so
     /// pressing the current combo doesn't start a dictation.
     func suspend() { unregisterMain() }
@@ -179,8 +189,8 @@ final class HotkeyManager {
         if let hotKeyRef { UnregisterEventHotKey(hotKeyRef) }
         hotKeyRef = nil
         registrationStatus = nil
-        setCancelKeyActive(false)
         isHeld = false
+        updateCancelKeys()
     }
 
     private func installHandlerIfNeeded() {
@@ -214,18 +224,18 @@ final class HotkeyManager {
             // Key repeat can re-send "pressed" while held; act on the first only.
             guard !isHeld else { return }
             isHeld = true
-            setCancelKeyActive(true)
+            updateCancelKeys()
             onPress?()
         case (Self.mainID, false):
             guard isHeld else { return }
             isHeld = false
-            setCancelKeyActive(false)
+            updateCancelKeys()
             onRelease?()
         case (Self.cancelID, true):
             guard isHeld else { return }
             // The main key is still physically down; ignore its release.
             isHeld = false
-            setCancelKeyActive(false)
+            updateCancelKeys()
             onCancel?()
         case (Self.restartID, true):
             guard isHeld else { return }
