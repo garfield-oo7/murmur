@@ -68,6 +68,10 @@ final class DictationController {
     @ObservationIgnored private var anchorTask: Task<Void, Never>?
     /// The latest live text from the session.
     @ObservationIgnored private var liveCaption = (settled: "", pending: "")
+    /// Between key-up and the first read started after it: only a box already up stays.
+    @ObservationIgnored private var recheckingAtKeyUp = false
+    /// Set right before the text is written: no live words show after that.
+    @ObservationIgnored private var liveTextEnded = false
     @ObservationIgnored var onError: ((DictationError) -> Void)?
     private static let log = Logger(subsystem: "io.github.garfield-oo7.Murmur", category: "dictation")
 
@@ -123,6 +127,8 @@ final class DictationController {
         confirmed = nil
         verdict = nil
         liveCaption = ("", "")
+        recheckingAtKeyUp = false
+        liveTextEnded = false
         // The last recording's panel may still be fading out.
         cursorCaption.hide()
         if placement != .off || logsTranscripts {
@@ -172,9 +178,10 @@ final class DictationController {
         }
         state = .finalizing
         pill.transcribing()
-        // The final words show only once a read started now finds no password field.
+        // The final words show only once a read started now finds no password field. A box
+        // keeps the words it drew meanwhile; it never shows the final text.
         if placement != .off {
-            confirmed = nil
+            if cursorCaption.showsBox { recheckingAtKeyUp = true } else { confirmed = nil }
             showLiveText()
             trackAnchor(of: session)
         }
@@ -270,9 +277,11 @@ final class DictationController {
     /// live text follows focus and hides in a password field.
     private func trackAnchor(of session: DictationSession) {
         anchorTask?.cancel()
-        // The box reads only log for now (to measure apps before the words are drawn in the
-        // box); the panel still shows where the other reads put it.
-        let reads: TextAnchor.Reads = placement == .pill || placement == .off ? .secureOnly : .box
+        let reads: TextAnchor.Reads = switch placement {
+        case .box: .box
+        case .cursor: .field
+        case .pill, .off: .secureOnly
+        }
         anchorTask = Task {
             while !Task.isCancelled {
                 let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
@@ -288,40 +297,58 @@ final class DictationController {
                    AXUIElementGetPid(element, &owner) == .success {
                     self.verdict = TextInserter.Verdict(element: TextInserter.Field(pid: owner, element: element), secure: secure)
                 }
+                let rechecked = self.recheckingAtKeyUp
+                self.recheckingAtKeyUp = false
                 guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
                     // Read from an app that has lost focus since: read the new one now.
                     self.confirmed = nil
                     self.showLiveText()
                     continue
                 }
-                if read.panelAnchor != .unknown {
-                    self.confirmed = ConfirmedAnchor(pid: pid, element: read.element, anchor: read.panelAnchor)
-                } else if self.confirmed?.covers(pid: pid, element: read.element) != true {
+                // The read started at key-up must answer for the box to stay.
+                let sameField = self.confirmed?.covers(pid: pid, element: read.element) == true
+                    && !(rechecked && read.anchor == .unknown)
+                if read.boxTimedOut, sameField, let kept = self.confirmed, case .box = kept.anchor {
+                    // Box reads that timed out on the same field keep its box until it is too old,
+                    // then the panel goes where this read found the caret.
+                    self.confirmed = ConfirmedAnchor(pid: pid, element: read.element, anchor: kept.anchor,
+                                                     panelAnchor: read.anchor)
+                } else if read.anchor != .unknown {
+                    self.confirmed = ConfirmedAnchor(pid: pid, element: read.element, anchor: read.anchor,
+                                                     panelAnchor: read.panelAnchor)
+                } else if !sameField {
                     // No answer, and not about the field already checked: it may be a password field.
                     self.confirmed = nil
                 }
+                // After key-up the box's words belong to its field; another field gets none.
+                if self.state == .finalizing, !sameField, self.cursorCaption.showsBox { self.cursorCaption.hide() }
                 self.showLiveText()
                 try? await Task.sleep(for: .milliseconds(500))
             }
         }
     }
 
-    /// Shows the latest live text where the setting and the focused field allow: in the
-    /// panel at the text cursor, in the pill's caption, or nowhere (setting off, a password
-    /// field, or no read has confirmed the field isn't one).
+    /// Shows the latest live text where the setting and the focused field allow: inside the
+    /// text field, in the panel at the text cursor, in the pill's caption, or nowhere
+    /// (setting off, a password field, or no read has confirmed the field isn't one).
     private func showLiveText() {
+        guard !liveTextEnded else { return }
         let (settled, pending) = liveCaption
         // Checked on every update: a password field may have taken focus since the last read.
-        let anchor = IsSecureEventInputEnabled() ? .secure : confirmed?.anchor ?? .unknown
+        let anchor = IsSecureEventInputEnabled() ? .secure : confirmed?.current ?? .unknown
         var inPill = false
         switch (placement, anchor) {
+        case _ where recheckingAtKeyUp:
+            if case .box = anchor { cursorCaption.show(settled: settled, pending: pending, at: anchor, frozen: true) }
+            else { cursorCaption.hide() }
         case (.off, _), (_, .unknown), (_, .secure):
             cursorCaption.hide()
-        case (.pill, _), (.cursor, .noField):
+        case (.pill, _), (_, .noField):
             cursorCaption.hide()
             inPill = true
-        case (.cursor, .caret), (.cursor, .field), (.cursor, .box):
-            cursorCaption.show(settled: settled, pending: pending, at: anchor)
+        case (.box, _), (.cursor, _):
+            // `.cursor` reads never find a box, so this is the panel there.
+            cursorCaption.show(settled: settled, pending: pending, at: anchor, frozen: state == .finalizing)
         }
         pill.liveText(settled: inPill ? settled : "", pending: inPill ? pending : "")
     }
@@ -336,8 +363,11 @@ final class DictationController {
 
     private func insert(_ text: String, releasedAt: ContinuousClock.Instant) async throws {
         do {
-            try await TextInserter.insert(text, holding: hotkeyModifiers, releasedAt: releasedAt, verdict: verdict,
-                                          willWrite: {})
+            // Right before the first write: no live words over the text going in.
+            try await TextInserter.insert(text, holding: hotkeyModifiers, releasedAt: releasedAt, verdict: verdict) {
+                self.liveTextEnded = true
+                self.stopLiveText()
+            }
         } catch TextInserter.Failure.notTrusted {
             throw DictationError.accessibilityNotAllowed
         }
@@ -393,6 +423,14 @@ private struct ConfirmedAnchor {
     let pid: pid_t?
     let element: AXUIElement?
     let anchor: TextAnchor
+    /// The caret or field a `.box` stands in for.
+    let panelAnchor: TextAnchor
+
+    /// `anchor`, or once a box's read is too old to trust its geometry, the panel's.
+    var current: TextAnchor {
+        if case .box(let box) = anchor, ContinuousClock.now - box.readAt > CursorCaption.boxLifetime { return panelAnchor }
+        return anchor
+    }
 
     /// Whether a read that got no answer may keep this anchor: the same app and the same
     /// element. A read that couldn't name the element may be about a password field.

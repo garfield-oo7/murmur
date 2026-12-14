@@ -52,12 +52,16 @@ nonisolated enum TextAnchor: Equatable, Sendable {
         let subroleSecure: Bool?
         /// `anchor`, or the caret or field a `.box` stands in for, for the caret panel.
         let panelAnchor: TextAnchor
+        /// The box reads timed out, so `anchor` is the caret or field only for want of an answer.
+        let boxTimedOut: Bool
 
-        init(anchor: TextAnchor, element: AXUIElement?, subroleSecure: Bool? = nil, panelAnchor: TextAnchor? = nil) {
+        init(anchor: TextAnchor, element: AXUIElement?, subroleSecure: Bool? = nil, panelAnchor: TextAnchor? = nil,
+             boxTimedOut: Bool = false) {
             self.anchor = anchor
             self.element = element
             self.subroleSecure = subroleSecure
             self.panelAnchor = panelAnchor ?? anchor
+            self.boxTimedOut = boxTimedOut
         }
     }
 
@@ -84,6 +88,7 @@ nonisolated enum TextAnchor: Equatable, Sendable {
         }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.25)
+        if reads != .secureOnly { enhanceFirefox(app, pid: pid) }
         var focused: CFTypeRef?
         let focusedResult = AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &focused)
         guard focusedResult == .success, let focused, CFGetTypeID(focused) == AXUIElementGetTypeID() else {
@@ -122,17 +127,19 @@ nonisolated enum TextAnchor: Equatable, Sendable {
         }
         var facts: [String] = []
         let box: BoxAnchor?
+        var timedOut = false
         do {
             box = try self.box(of: element, pid: pid, field: field, primaryScreenHeight: primaryScreenHeight,
-                               facts: &facts)
+                               readAt: started, facts: &facts)
         } catch {
             facts.insert("timed out", at: 0)
             box = nil
+            timedOut = true
         }
         let ms = (ContinuousClock.now - started) / .milliseconds(1)
         note("\(found), box: \(facts.joined(separator: ", "))", detail: String(format: " (read %.0f ms)", ms))
         return Read(anchor: box.map(TextAnchor.box) ?? anchor, element: element, subroleSecure: false,
-                    panelAnchor: anchor)
+                    panelAnchor: anchor, boxTimedOut: timedOut)
     }
 
     private static func geometry(of element: AXUIElement, primaryScreenHeight: CGFloat) throws -> TextAnchor {
@@ -164,7 +171,7 @@ nonisolated enum TextAnchor: Equatable, Sendable {
     /// for a field that fails a check; throws `NoAnswer` when a read times out. `facts` gets
     /// what the reads found, for the log: counts, geometry and colours, never the text.
     private static func box(of element: AXUIElement, pid: pid_t, field: CGRect, primaryScreenHeight: CGFloat,
-                            facts: inout [String]) throws -> BoxAnchor? {
+                            readAt: ContinuousClock.Instant, facts: inout [String]) throws -> BoxAnchor? {
         func appKit(_ rect: CGRect) -> CGRect {
             CaretPanelLayout.appKitRect(fromAccessibility: rect, primaryScreenHeight: primaryScreenHeight)
         }
@@ -287,7 +294,7 @@ nonisolated enum TextAnchor: Equatable, Sendable {
             if placeholder > 0 {
                 let bundle = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? "?"
                 backdrop = textColor.flatMap { color in
-                    backdrops[bundle]?.first { $0.text == color.components }?.backdrop
+                    backdrops[bundle]?.first { matches($0.text, color) }?.backdrop
                 }
                 guard backdrop != nil else { return rejected("placeholder, no backdrop colour for \(bundle)") }
                 facts.append("backdrop \(describe(backdrop!))")
@@ -299,12 +306,38 @@ nonisolated enum TextAnchor: Equatable, Sendable {
         facts.insert("yes", at: 0)
         return BoxAnchor(caret: line.caret, lineHeight: line.lineHeight, textArea: textArea, fontSize: fontSize,
                          textColor: textColor, leadingSpace: TextTail.needsLeadingSpace(value: text, location: location),
-                         backdrop: backdrop)
+                         backdrop: backdrop, readAt: readAt)
     }
 
     /// The colour behind an empty field's placeholder, by bundle ID and the field's text
-    /// colour (one entry per theme). Measured from screenshots; empty until then.
-    private static let backdrops: [String: [(text: [CGFloat], backdrop: CGColor)]] = [:]
+    /// colour (one entry per theme), measured from screenshots.
+    private static let backdrops: [String: [(text: [CGFloat], backdrop: CGColor)]] = [
+        // T3 Code's dark composer.
+        "com.t3tools.t3code": [([0.961, 0.961, 0.961], CGColor(srgbRed: 14 / 255, green: 14 / 255, blue: 14 / 255, alpha: 1))],
+    ]
+
+    /// Whether a text colour read is the measured one, give or take rounding.
+    private static func matches(_ measured: [CGFloat], _ color: CGColor) -> Bool {
+        guard let components = color.components, components.count >= measured.count else { return false }
+        return zip(measured, components).allSatisfy { abs($0 - $1) <= 0.02 }
+    }
+
+    /// Firefox reports only its window as focused until an assistive app asks for its full
+    /// tree, once per process, and only when live text needs the field.
+    private static func enhanceFirefox(_ app: AXUIElement, pid: pid_t) {
+        guard !enhanceChecked.withLock({ $0.contains(pid) }) else { return }
+        guard NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "org.mozilla.firefox" else {
+            enhanceChecked.withLock { _ = $0.insert(pid) }
+            return
+        }
+        // Known side effect: some apps animate window moves differently while this is on.
+        let result = AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+        log.notice("anchor: asked Firefox (pid \(pid)) for its accessibility tree: AX error \(result.rawValue)")
+        if result != .cannotComplete { enhanceChecked.withLock { _ = $0.insert(pid) } }
+    }
+
+    /// Processes already checked for `enhanceFirefox`.
+    private static let enhanceChecked = Mutex<Set<pid_t>>([])
 
     /// The last font size and text colour read per element, and text colour per app, for a
     /// read that gets none (an empty field may carry no style).
@@ -421,4 +454,6 @@ nonisolated struct BoxAnchor: Equatable, Sendable {
     var leadingSpace: Bool
     /// The colour to cover an empty field's placeholder with, in an app whose colours are known.
     var backdrop: CGColor?
+    /// When the read that found this started; the box hides once that is too long ago.
+    var readAt: ContinuousClock.Instant
 }
