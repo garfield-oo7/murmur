@@ -1091,6 +1091,14 @@ private let vocabulary = Vocabulary(text: """
         #expect(refusal(await run.check()) == .passwordField)
     }
 
+    /// A password field whose second read says so is refused even when the last focus read
+    /// then fails and keeps failing.
+    @Test func aPasswordAnswerIsNotUndoneByAFailedFocusRead() async {
+        var run = Run(focused: .element(password), subroles: ["password": [.failed(.failure), .secure]])
+        run.onRead = { run, read in if read == .focus(2) { run.focused = .noElement(.failure) } }
+        #expect(refusal(await run.check()) == .passwordField)
+    }
+
     @Test func focusThatMovesDuringTheLastSubroleReadIsNotWritten() async {
         // The field's last subrole read answers not secure, but focus moves to a password field meanwhile.
         var run = Run(focused: .element(field), subroles: ["password": [.secure]])

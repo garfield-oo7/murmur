@@ -150,6 +150,9 @@ public enum WriteSafety {
             let now = await focused(app)
             takeHold()
             let front = frontmost()
+            // A field that just answered "password field" is refused even if focus then moved or
+            // stopped answering: only a field that may be written to is worth a retry.
+            if case .refuse(.passwordField) = decide(last, answers: answers) { return .refuse(.passwordField, reads: last) }
             guard front == app, now.element == focus.element else {
                 moved((app, focus), (front, now))
                 continue
