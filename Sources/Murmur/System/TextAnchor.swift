@@ -34,6 +34,14 @@ nonisolated enum TextAnchor: Equatable, Sendable {
         }
     }
 
+    /// The text field's frame, for a caret or a field.
+    var fieldFrame: CGRect? {
+        switch self {
+        case .caret(_, let field), .field(let field): field
+        default: nil
+        }
+    }
+
     /// Which reads `resolve` makes.
     enum Reads {
         /// Only whether the focused element is a password field.
@@ -120,11 +128,7 @@ nonisolated enum TextAnchor: Equatable, Sendable {
         var role: CFTypeRef?
         AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role)
         let found = "pid \(pid): \(role as? String ?? "?") → \(anchor.kind)"
-        let field: CGRect? = switch anchor {
-        case .caret(_, let rect), .field(let rect): rect
-        default: nil
-        }
-        guard reads == .box, let field else {
+        guard reads == .box, let field = anchor.fieldFrame else {
             note(found)
             return Read(anchor: anchor, element: element, subrole: subrole)
         }

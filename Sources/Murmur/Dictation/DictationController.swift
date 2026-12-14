@@ -309,9 +309,10 @@ final class DictationController {
                 // The read started at key-up must answer for the box to stay.
                 let sameField = self.confirmed?.covers(pid: pid, element: read.element) == true
                     && !(rechecked && read.anchor == .unknown)
-                if read.boxTimedOut, sameField, let kept = self.confirmed, case .box = kept.anchor {
-                    // Box reads that timed out on the same field keep its box until it is too old,
-                    // then the panel goes where this read found the caret.
+                if read.boxTimedOut, sameField, let kept = self.confirmed, case .box = kept.anchor,
+                   read.anchor.fieldFrame == kept.panelAnchor.fieldFrame {
+                    // Box reads that timed out on a field that hasn't moved keep its box until it is
+                    // too old, then the panel goes where this read found the caret.
                     self.confirmed = ConfirmedAnchor(pid: pid, element: read.element, anchor: kept.anchor,
                                                      panelAnchor: read.anchor)
                 } else if read.anchor != .unknown {
