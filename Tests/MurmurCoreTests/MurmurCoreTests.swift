@@ -1211,6 +1211,15 @@ private let vocabulary = Vocabulary(text: """
         #expect(refusal(await unvouched.check()) == .unconfirmedField)
     }
 
+    /// A second check, after the clipboard changed or the app refused an Accessibility write,
+    /// still counts the first one's reads: the field it found not secure is written to even if
+    /// its reads now time out.
+    @Test func aSecondCheckCountsTheFirstChecksAnswers() async {
+        var run = Run(focused: .element(field), subroles: ["composer": [.notSecure, .notSecure, .failed(.cannotComplete)]])
+        #expect(written(await run.check())?.field == field)
+        #expect(written(await run.check())?.field == field)
+    }
+
     @Test func anAppWithoutAccessibilitySupportStillGetsTheText() async {
         var run = Run(focused: .noElement(.attributeUnsupported))
         let result = written(await run.check())
