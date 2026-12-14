@@ -667,6 +667,13 @@ private let vocabulary = Vocabulary(text: """
         #expect(!area.encloses(CGRect(x: 700, y: 100, width: 0, height: 18)))
     }
 
+    @Test func aRectWithinAPointIsClose() {
+        let rect = CGRect(x: 10, y: 10, width: 100, height: 20)
+        #expect(rect.isClose(to: rect.offsetBy(dx: 0.5, dy: -1)))
+        #expect(!rect.isClose(to: rect.offsetBy(dx: 0, dy: 2)))
+        #expect(!rect.isClose(to: rect.insetBy(dx: 0, dy: -1.5)))
+    }
+
     @Test func theEmptyT3ComposerShowsOneLineFromItsLeftEdge() throws {
         let line = try #require(CaretLine(caretBounds: ax(657, 1043, 770, 25), atLineStart: true))
         let area = ax(657, 1043, 770, 25)

@@ -43,7 +43,9 @@ final class CursorCaption {
     @ObservationIgnored private var hideTask: Task<Void, Never>?
     /// Hides the box once the read that placed it is too old.
     @ObservationIgnored private var expiry: Task<Void, Never>?
-    /// Gets the box's frame while it shows the words, and nil once it doesn't.
+    /// What the box shows: its words, the read they were laid out from and that layout's ceiling.
+    @ObservationIgnored private var drawn: (text: String, box: BoxAnchor, ceiling: CGFloat)?
+    /// Gets where the box's words (and its backdrop) are while it shows them, and nil once it doesn't.
     @ObservationIgnored var onBoxFrame: ((CGRect?) -> Void)?
 
     /// Three lines of caption plus room for its shadow.
@@ -91,17 +93,23 @@ final class CursorCaption {
         guard !text.isEmpty else { return hide() }
         hideTask?.cancel()
         caption = nil
+        // An empty field grows no higher than the top of its screen.
+        let ceiling = NSScreen.screens.first { $0.frame.intersects(box.textArea) }?.visibleFrame.maxY ?? box.textArea.maxY
+        var sameRead = box
+        if let drawn { sameRead.readAt = drawn.box.readAt }
+        if showsBox, let drawn, drawn.text == text, drawn.box == sameRead, drawn.ceiling == ceiling {
+            return expire(box.readAt)
+        }
         let font = NSFont(descriptor: NSFont.systemFont(ofSize: box.fontSize).fontDescriptor.withSymbolicTraits(.italic),
                           size: box.fontSize) ?? .systemFont(ofSize: box.fontSize)
         let color = (box.textColor.flatMap(NSColor.init(cgColor:)) ?? .labelColor).withAlphaComponent(0.45)
         let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
-        // An empty field grows no higher than the top of its screen.
-        let ceiling = NSScreen.screens.first { $0.frame.intersects(box.textArea) }?.visibleFrame.maxY ?? box.textArea.maxY
         let layout = InBoxLayout(caption: text, caret: box.caret, lineHeight: box.lineHeight, textArea: box.textArea,
                                  leadingSpace: box.leadingSpace, multiLine: box.multiLine,
                                  hasBackdrop: box.backdrop != nil, ceiling: ceiling) {
             NSAttributedString(string: $0, attributes: attributes).size().width
         }
+        guard !layout.lines.isEmpty else { return hide() }
         let panel = preparedPanel(frame: layout.frame)
         let view = boxView ?? BoxTextView()
         boxView = view
@@ -111,13 +119,18 @@ final class CursorCaption {
         view.needsDisplay = true
         if panel.contentView !== view { panel.contentView = view }
         panel.orderFrontRegardless()
-        onBoxFrame?(layout.frame)
+        drawn = (text, box, ceiling)
+        var words = layout.lines.reduce(CGRect.null) { $0.union($1.rect) }
+        if box.backdrop != nil { words = words.union(layout.backdrop) }
+        onBoxFrame?(words.offsetBy(dx: layout.frame.minX, dy: layout.frame.minY))
         expire(box.readAt)
     }
 
-    /// After key-up: a box already up stays as it is, trusted from this newer read.
+    /// After key-up: a box already up stays as it is, trusted from a newer read that finds the
+    /// field where the box was drawn. Moved, the box goes.
     private func keepBox(_ box: BoxAnchor) {
-        guard showsBox else { return hide() }
+        guard showsBox, let drawn = drawn?.box, drawn.backdrop == box.backdrop,
+              drawn.caret.isClose(to: box.caret), drawn.textArea.isClose(to: box.textArea) else { return hide() }
         expire(box.readAt)
     }
 
@@ -139,7 +152,8 @@ final class CursorCaption {
         }
         let panel = self.panel ?? makePanel(frame: frame)
         self.panel = panel
-        panel.setFrame(frame, display: true)
+        // Drawn once the caller has set the new content, never with the old.
+        panel.setFrame(frame, display: false)
         return panel
     }
 
@@ -159,6 +173,7 @@ final class CursorCaption {
         hideTask?.cancel()
         expiry?.cancel()
         caption = nil
+        drawn = nil
         panel?.orderOut(nil)
         onBoxFrame?(nil)
     }

@@ -54,6 +54,12 @@ extension CGRect {
     public func encloses(_ inner: CGRect) -> Bool {
         inner.minX >= minX && inner.maxX <= maxX && inner.minY >= minY && inner.maxY <= maxY
     }
+
+    /// Every edge is within `tolerance` of the same edge of `other`.
+    public func isClose(to other: CGRect, tolerance: CGFloat = 1) -> Bool {
+        abs(minX - other.minX) <= tolerance && abs(maxX - other.maxX) <= tolerance
+            && abs(minY - other.minY) <= tolerance && abs(maxY - other.maxY) <= tolerance
+    }
 }
 
 /// Where the live words go when drawn inside the text field itself: from the caret to the
