@@ -307,7 +307,7 @@ nonisolated enum TextAnchor: Equatable, Sendable {
         }
 
         guard InBoxLayout.hasRoom(caret: line.caret, lineHeight: line.lineHeight, textArea: textArea,
-                                  fontSize: fontSize) else { return rejected("no room after the caret") }
+                                  fontSize: fontSize, multiLine: multiLine) else { return rejected("no room after the caret") }
         facts.insert("yes", at: 0)
         return BoxAnchor(caret: line.caret, lineHeight: line.lineHeight, textArea: textArea, fontSize: fontSize,
                          textColor: textColor, leadingSpace: TextTail.needsLeadingSpace(value: text, location: location),

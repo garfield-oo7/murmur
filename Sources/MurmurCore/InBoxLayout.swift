@@ -86,13 +86,21 @@ public struct InBoxLayout: Equatable, Sendable {
     /// earlier lines stack above the caret's line, up to 8 lines and `ceiling`.
     /// `measure` gives a string's drawn width.
     public init(caption: String, caret: CGRect, lineHeight: CGFloat, textArea: CGRect, leadingSpace: Bool,
-                multiLine: Bool, hasBackdrop: Bool, ceiling: CGFloat, measure: (String) -> CGFloat) {
+                multiLine: Bool, hasBackdrop: Bool, ceiling: CGFloat, measure measureUncached: (String) -> CGFloat) {
+        // Wrapping measures the same strings again; measure each once.
+        var widthOf: [String: CGFloat] = [:]
+        func measure(_ string: String) -> CGFloat {
+            if let width = widthOf[string] { return width }
+            let width = measureUncached(string)
+            widthOf[string] = width
+            return width
+        }
         let words = caption.split(whereSeparator: \.isWhitespace).map(String.init)
         // Same rule as the paste: no space before punctuation.
         let spaced = leadingSpace && words.first?.unicodeScalars.first
             .map { !CharacterSet.punctuationCharacters.contains($0) } == true
         let indent = caret.minX - textArea.minX + (spaced ? measure(" ") : 0)
-        let count = Self.lineCount(caret: caret, lineHeight: lineHeight, textArea: textArea)
+        let count = Self.lineCount(caret: caret, lineHeight: lineHeight, textArea: textArea, multiLine: multiLine)
         let lineBottom = caret.midY - lineHeight / 2
         let padding = lineHeight / 4
         let above = multiLine && hasBackdrop && lineHeight > 0
@@ -125,32 +133,37 @@ public struct InBoxLayout: Equatable, Sendable {
         return settled + pending
     }
 
-    /// The caret's line plus the whole lines of `lineHeight` below it inside `textArea`.
-    /// A quarter line of slack absorbs a pitch estimated from the caret's height.
-    public static func lineCount(caret: CGRect, lineHeight: CGFloat, textArea: CGRect) -> Int {
-        guard lineHeight > 0 else { return 1 }
+    /// The caret's line plus, in a multi-line field, the whole lines of `lineHeight` below it
+    /// inside `textArea`. A quarter line of slack absorbs a pitch estimated from the caret's height.
+    public static func lineCount(caret: CGRect, lineHeight: CGFloat, textArea: CGRect, multiLine: Bool) -> Int {
+        guard multiLine, lineHeight > 0 else { return 1 }
         let below = (caret.midY - lineHeight / 2 - textArea.minY + lineHeight / 4) / lineHeight
         return 1 + max(0, Int(below.rounded(.down)))
     }
 
     /// Whether to draw in the field at all: not when the caret is on the field's last line
     /// with less than 4 em left on it.
-    public static func hasRoom(caret: CGRect, lineHeight: CGFloat, textArea: CGRect, fontSize: CGFloat) -> Bool {
+    public static func hasRoom(caret: CGRect, lineHeight: CGFloat, textArea: CGRect, fontSize: CGFloat,
+                               multiLine: Bool) -> Bool {
         textArea.maxX - caret.minX >= 4 * fontSize
-            || lineCount(caret: caret, lineHeight: lineHeight, textArea: textArea) > 1
+            || lineCount(caret: caret, lineHeight: lineHeight, textArea: textArea, multiLine: multiLine) > 1
     }
 
-    /// The longest tail of `words` that wraps into `widths`, one string per line (empty
-    /// for a line left blank because the next word didn't fit on it).
+    /// The whole caption if it wraps into `widths`, else the longest tail that does behind a
+    /// "…", one string per line (empty for a line left blank because the next word didn't fit on it).
     private static func fit(_ words: [String], widths: [CGFloat], measure: (String) -> CGFloat) -> [String] {
         guard let last = words.last else { return [] }
+        if let whole = wrap(words, widths: widths, measure: measure) { return whole }
+        // A later start fits more easily, so search for the first one that fits.
         var best: [String]?
-        // From the last word back: once a tail doesn't fit, a longer one won't either.
-        for start in words.indices.reversed() {
-            let tail = Array(words[start...])
-            guard let lines = wrap(start == 0 ? tail : ["…" + tail[0]] + tail.dropFirst(), widths: widths,
-                                   measure: measure) else { break }
-            best = lines
+        var (low, high) = (1, words.count)
+        while low < high {
+            let start = (low + high) / 2
+            if let lines = wrap(["…" + words[start]] + words[(start + 1)...], widths: widths, measure: measure) {
+                (best, high) = (lines, start)
+            } else {
+                low = start + 1
+            }
         }
         if let best { return best }
         // The last word alone is too long (a URL, a path): keep as much of its end as fits.
@@ -184,7 +197,7 @@ public struct InBoxLayout: Equatable, Sendable {
 extension InBoxLayout {
     /// Where the pill's capsule goes while words are drawn in a field: where it is unless it
     /// would cover them, else just below them, else just above them, kept on `screen` (its
-    /// visible frame, so not over the Dock).
+    /// whole frame, so below the words may be over the Dock).
     public static func capsule(_ capsule: CGRect, clearOf words: CGRect, screen: CGRect, gap: CGFloat = 6) -> CGRect {
         guard capsule.intersects(words) else { return capsule }
         var moved = capsule

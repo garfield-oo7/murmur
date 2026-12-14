@@ -670,7 +670,7 @@ private let vocabulary = Vocabulary(text: """
     @Test func theEmptyT3ComposerShowsOneLineFromItsLeftEdge() throws {
         let line = try #require(CaretLine(caretBounds: ax(657, 1043, 770, 25), atLineStart: true))
         let area = ax(657, 1043, 770, 25)
-        #expect(InBoxLayout.lineCount(caret: line.caret, lineHeight: line.lineHeight, textArea: area) == 1)
+        #expect(InBoxLayout.lineCount(caret: line.caret, lineHeight: line.lineHeight, textArea: area, multiLine: true) == 1)
         let result = layout("hello world", line, area)
         #expect(result.frame == area)
         #expect(result.lines == [.init(text: "hello world", rect: CGRect(x: 0, y: 0, width: 770, height: 25))])
@@ -679,8 +679,9 @@ private let vocabulary = Vocabulary(text: """
     @Test func withTextTheWordsStartAtTheCaretOnTheLastLine() throws {
         let line = try #require(CaretLine(caretBounds: ax(954, 1072, 0, 18), atLineStart: false))
         let area = ax(657, 1019, 770, 75)
-        #expect(InBoxLayout.lineCount(caret: line.caret, lineHeight: line.lineHeight, textArea: area) == 1)
-        #expect(InBoxLayout.hasRoom(caret: line.caret, lineHeight: line.lineHeight, textArea: area, fontSize: 14))
+        #expect(InBoxLayout.lineCount(caret: line.caret, lineHeight: line.lineHeight, textArea: area, multiLine: true) == 1)
+        #expect(InBoxLayout.hasRoom(caret: line.caret, lineHeight: line.lineHeight, textArea: area, fontSize: 14,
+                                    multiLine: true))
         let result = layout("hello world", line, area)
         // The caret's line is centred 13 pt above the area's bottom (AppKit y 88 in 75...150).
         #expect(result.lines == [.init(text: "hello world", rect: CGRect(x: 297, y: 13 - line.lineHeight / 2,
@@ -720,24 +721,73 @@ private let vocabulary = Vocabulary(text: """
         #expect(layout("", line, area).lines.isEmpty)
     }
 
-    @Test func wordsWrapOntoWholeLinesBelowTheCaret() {
+    @Test func wordsWrapOntoWholeLinesBelowTheCaretInAMultiLineField() {
         // A three-line area with the caret near the end of its top line.
         let area = CGRect(x: 0, y: 0, width: 200, height: 66)
         let line = CaretLine(caretBounds: CGRect(x: 180, y: 46, width: 1, height: 16), atLineStart: false)!
         let lh = line.lineHeight // 22.4: two whole lines fit below the top one
-        #expect(InBoxLayout.lineCount(caret: line.caret, lineHeight: lh, textArea: area) == 3)
+        #expect(InBoxLayout.lineCount(caret: line.caret, lineHeight: lh, textArea: area, multiLine: true) == 3)
         // 2.5 em left on the top line, but lines below: there is room.
-        #expect(InBoxLayout.hasRoom(caret: line.caret, lineHeight: lh, textArea: area, fontSize: 8))
+        #expect(InBoxLayout.hasRoom(caret: line.caret, lineHeight: lh, textArea: area, fontSize: 8, multiLine: true))
         // "one" doesn't fit in the 20 pt after the caret, so both words go on the next line.
-        let result = layout("one two", line, area)
+        let result = layout("one two", line, area, multiLine: true)
         #expect(result.lines == [.init(text: "one two", rect: CGRect(x: 0, y: 54 - lh - lh / 2, width: 200, height: lh))])
     }
 
     @Test func noRoomNearTheRightEdgeOfTheLastLine() {
         let area = ax(657, 1019, 770, 75)
         let caret = ax(1400, 1072, 0, 18)
-        #expect(!InBoxLayout.hasRoom(caret: caret, lineHeight: 25, textArea: area, fontSize: 14))
-        #expect(InBoxLayout.hasRoom(caret: ax(1371, 1072, 0, 18), lineHeight: 25, textArea: area, fontSize: 14))
+        #expect(!InBoxLayout.hasRoom(caret: caret, lineHeight: 25, textArea: area, fontSize: 14, multiLine: true))
+        #expect(InBoxLayout.hasRoom(caret: ax(1371, 1072, 0, 18), lineHeight: 25, textArea: area, fontSize: 14,
+                                    multiLine: true))
+    }
+
+    @Test func aTallSingleLineFieldKeepsOneLine() {
+        // A 60 pt search field with a 16 pt caret centred near its right edge: two 22.4 pt rows would fit.
+        let area = CGRect(x: 0, y: 0, width: 200, height: 60)
+        let line = CaretLine(caretBounds: CGRect(x: 180, y: 22, width: 1, height: 16), atLineStart: false)!
+        #expect(InBoxLayout.lineCount(caret: line.caret, lineHeight: line.lineHeight, textArea: area, multiLine: false) == 1)
+        #expect(!InBoxLayout.hasRoom(caret: line.caret, lineHeight: line.lineHeight, textArea: area, fontSize: 8,
+                                     multiLine: false))
+        // Laid out anyway, the words stay on the caret's line: only the "…" tail that fits after it.
+        let result = layout("one two", line, area)
+        #expect(result.lines.count == 1 && result.lines[0].rect.minX == 180)
+    }
+
+    @Test func theWholeCaptionShowsWhenItFitsEvenIfATailWithAnEllipsisWouldNot() {
+        // 3 characters after the caret, then a 5-character line. "ab" + "cdefg" fits; "…cdefg" fits neither line.
+        let area = CGRect(x: 0, y: 0, width: 64, height: 45)
+        let line = CaretLine(caretBounds: CGRect(x: 40, y: 25, width: 1, height: 16), atLineStart: false)!
+        let result = layout("ab cdefg", line, area, multiLine: true)
+        #expect(result.lines.map(\.text) == ["ab", "cdefg"])
+    }
+
+    @Test func overflowInSeveralLinesKeepsTheLongestTailThatFits() {
+        // Three 13-word lines, "…" included: of 40 words, only the first is dropped.
+        let line = CaretLine(caretBounds: emptyT3, atLineStart: true)!
+        let list = words(40)
+        let result = layout(list.joined(separator: " "), line, emptyT3, multiLine: true, hasBackdrop: true,
+                            ceiling: 101 + 75 + 6.25)
+        let expected: [String] = ["…" + list[1..<14].joined(separator: " "), list[14..<27].joined(separator: " "),
+                                  list[27...].joined(separator: " ")]
+        #expect(result.lines.map(\.text) == expected)
+    }
+
+    @Test func aLongCaptionIsLaidOutInAFewThousandMeasurements() {
+        // TextEdit-like: 40 lines below the caret, with a 300-word caption.
+        let area = CGRect(x: 0, y: 0, width: 770, height: 1010)
+        let line = CaretLine(caretBounds: CGRect(x: 0, y: 990, width: 1, height: 18), atLineStart: true)!
+        let caption = words(300).joined(separator: " ")
+        func calls(width: CGFloat) -> Int {
+            var count = 0
+            _ = InBoxLayout(caption: caption, caret: line.caret, lineHeight: line.lineHeight,
+                            textArea: CGRect(x: 0, y: 0, width: width, height: 1010), leadingSpace: false,
+                            multiLine: true, hasBackdrop: false, ceiling: 1130) { count += 1; return measure($0) }
+            return count
+        }
+        #expect(InBoxLayout.lineCount(caret: line.caret, lineHeight: line.lineHeight, textArea: area, multiLine: true) == 40)
+        #expect(calls(width: 770) < 1000) // fits whole: one pass
+        #expect(calls(width: 200) < 5000) // overflows: a search over the tails
     }
 
     /// T3 Code's empty composer: one 25 pt line at AppKit y 101, 96 characters wide.
