@@ -8,7 +8,7 @@ struct SettingsView: View {
     let model: AppModel
     @AppStorage("playSounds") private var playSounds = true
     @AppStorage(FlowPill.enabledKey) private var showPill = true
-    @AppStorage(LiveTextPlacement.key) private var liveTextPlacement = LiveTextPlacement.box.rawValue
+    @AppStorage(LiveTyper.enabledKey) private var typesLive = true
     @AppStorage(FlowPill.Position.key) private var pillPosition = FlowPill.Position.bottom.rawValue
     @AppStorage(LevelMeter.sensitivityKey) private var sensitivity = 0.5
     @AppStorage(Microphone.defaultsKey) private var microphone = Microphone.automatic
@@ -90,9 +90,7 @@ struct SettingsView: View {
             }
             Toggle("Play start and stop sounds", isOn: $playSounds)
             Toggle("Show waveform while dictating", isOn: $showPill)
-            Picker("Show words as you speak", selection: $liveTextPlacement) {
-                ForEach(LiveTextPlacement.allCases) { Text($0.title).tag($0.rawValue) }
-            }
+            Toggle("Type words as you speak", isOn: $typesLive)
             Picker("Waveform position", selection: $pillPosition) {
                 ForEach(FlowPill.Position.allCases) { Text($0.title).tag($0.rawValue) }
             }

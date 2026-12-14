@@ -9,7 +9,7 @@ enum Main {
         // otherwise start the menu bar app.
         if CommandLineTool.runIfRequested() { return }
         guard SingleInstance.claim() else { return }
-        LiveTextPlacement.migrate()
+        LiveTyper.migrate()
         MurmurApp.main()
     }
 }

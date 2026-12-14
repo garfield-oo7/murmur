@@ -1,9 +1,9 @@
 import Foundation
 
 extension AppDelegate {
-    /// `open Murmur.app --args --test-dictation 4 [--test-audio file.wav] [--test-no-insert] [--test-keep-history]`
+    /// `open Murmur.app --args --test-dictation 4 [--test-audio file.wav] [--test-no-insert] [--test-no-live] [--test-keep-history]`
     /// records for 4 s as if the hotkey were held, so dictation can be checked without
-    /// pressing keys.
+    /// pressing keys. The words are typed as they are spoken unless `--test-no-live`.
     func runSelfTestIfRequested() {
         let args = CommandLine.arguments
         guard let i = args.firstIndex(of: "--test-dictation"), i + 1 < args.count,
@@ -12,6 +12,7 @@ extension AppDelegate {
         dictation.logsTranscripts = true
         dictation.history.isRecording = args.contains("--test-keep-history")
         dictation.insertsText = !args.contains("--test-no-insert")
+        dictation.typesLive = !args.contains("--test-no-live")
         if let j = args.firstIndex(of: "--test-audio"), j + 1 < args.count {
             dictation.testAudio = URL(fileURLWithPath: args[j + 1])
         }

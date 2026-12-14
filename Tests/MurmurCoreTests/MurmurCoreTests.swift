@@ -575,6 +575,13 @@ private let vocabulary = Vocabulary(text: """
         #expect(LiveEdit.edit(from: "caf\u{E9}", to: "cafe\u{301}").isEmpty)
     }
 
+    @Test func theFieldStillHoldsWhatWasTypedDespiteSmartQuotesAndCapitals() {
+        #expect(LiveEdit.matches(fieldText: " Don’t say “hi”", typed: " don't say \"hi\""))
+        #expect(LiveEdit.matches(fieldText: "", typed: ""))
+        #expect(!LiveEdit.matches(fieldText: " don't say hi", typed: " don't say ho"))
+        #expect(!LiveEdit.matches(fieldText: "don't", typed: " don't"))
+    }
+
     @Test func everyStepOfALiveDictationLeavesTheFieldOnTheNewestWords() {
         let captions: [(String, String)] = [
             ("", "so"), ("", "so i wanna"), ("", "so i wanna be talking"),

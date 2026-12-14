@@ -21,6 +21,7 @@ final class AppModel {
         hotkey.onRelease = { [dictation] in dictation.keyUp() }
         hotkey.onCancel = { [dictation] in dictation.cancel() }
         hotkey.onRestart = { [dictation] in dictation.restart() }
+        dictation.suspendCancelKeys = { [hotkey] in hotkey.suspendCancelKeys($0) }
         dictation.onError = { [weak self] error in
             switch error {
             case .microphoneNotAllowed, .modelNotInstalled, .accessibilityNotAllowed: self?.showSetup()

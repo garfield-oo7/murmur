@@ -67,9 +67,8 @@ enum TextInserter {
     /// `hotkey`: the dictation shortcut's modifiers, which may still be down at release.
     /// `releasedAt`: when the shortcut was released, for the log. `evidence`: this dictation's
     /// answers on which fields are password fields, which the checks add their own reads to.
-    /// `willWrite` runs right before the first write, after every check.
     static func insert(_ text: String, holding hotkey: CGEventFlags, releasedAt: ContinuousClock.Instant,
-                       evidence: Evidence, willWrite: () -> Void) async throws {
+                       evidence: Evidence) async throws {
         guard AXIsProcessTrusted() else { throw Failure.notTrusted }
         // Secure Event Input (password fields, Terminal's Secure Keyboard Entry) drops
         // synthesized key events, so paste and typing would silently do nothing.
@@ -83,18 +82,18 @@ enum TextInserter {
         var inserted = text
         switch method {
         case .paste:
-            inserted = try await paste(text, evidence: evidence, willWrite: willWrite)
+            inserted = try await paste(text, evidence: evidence)
         case .type:
-            inserted = try await type(text, evidence: evidence, willWrite: willWrite)
+            inserted = try await type(text, evidence: evidence)
         case .accessibility:
             let target = try await checkedField(for: text, evidence: evidence)
             inserted = target.text
             do {
-                try setSelectedText(target.text, in: target.field, willWrite: willWrite)
+                try setSelectedText(target.text, in: target.field)
             } catch Failure.accessibilityRejected(let error) {
                 log.notice("AX insert failed in \(app, privacy: .public) (AX error \(error.rawValue, privacy: .public)); pasting instead")
                 // Focus may have moved meanwhile: the paste works out the space for its own field.
-                inserted = try await paste(text, evidence: evidence, willWrite: willWrite)
+                inserted = try await paste(text, evidence: evidence)
             }
         }
         log.notice("""
@@ -106,7 +105,7 @@ enum TextInserter {
     // MARK: Checks before writing
 
     /// The app and field to write into, and the text with its leading space.
-    private struct Target {
+    struct Target {
         let pid: pid_t?
         let field: Field?
         let text: String
@@ -115,7 +114,7 @@ enum TextInserter {
     /// Reads the focused field off the main actor and refuses a password field, or a field
     /// the app doesn't answer for that no read during the hold vouched for. Then adds the
     /// leading space and checks the same field still has focus.
-    private static func checkedField(for text: String, evidence: Evidence) async throws -> Target {
+    static func checkedField(for text: String, evidence: Evidence) async throws -> Target {
         let check = await WriteSafety.check(
             frontmost: { NSWorkspace.shared.frontmostApplication?.processIdentifier },
             focused: { pid in await Task.detached { pid.map(focused) ?? .noElement(.noValue) }.value },
@@ -139,7 +138,7 @@ enum TextInserter {
     }
 
     /// The reads for the log, without the element.
-    nonisolated private static func describe(_ reads: WriteSafety.Reads<Field>) -> String {
+    nonisolated static func describe(_ reads: WriteSafety.Reads<Field>) -> String {
         switch reads {
         case .noElement(let error): "no focused element (AX error \(error.rawValue))"
         case .element(let field, .failed(let error)): "pid \(field.pid): subrole AX error \(error.rawValue)"
@@ -190,7 +189,7 @@ enum TextInserter {
 
     /// Before a later chunk: `field`'s subrole, then who has focus in the app with `pid`, so the
     /// last read is of who has focus. The subrole counts only if `field` still has focus.
-    nonisolated private static func recheck(_ field: Field?, pid: pid_t?) -> WriteSafety.Reads<Field> {
+    nonisolated static func recheck(_ field: Field?, pid: pid_t?) -> WriteSafety.Reads<Field> {
         let subrole = field.map(subrole(of:))
         switch pid.map(focused) ?? .noElement(.noValue) {
         case .noElement(let error): return .noElement(error)
@@ -211,7 +210,7 @@ enum TextInserter {
 
     /// Checks the field, then pastes through the clipboard and puts the user's clipboard
     /// back. Returns the text pasted.
-    private static func paste(_ text: String, evidence: Evidence, willWrite: () -> Void) async throws -> String {
+    private static func paste(_ text: String, evidence: Evidence) async throws -> String {
         await clipboardRestored()
         let pasteboard = NSPasteboard.general
         var retried = false
@@ -221,7 +220,7 @@ enum TextInserter {
             let target = try await checkedField(for: text, evidence: evidence)
             switch WriteSafety.clipboardStep(changed: pasteboard.changeCount != change, retried: retried) {
             case .write:
-                try write(target.text, to: pasteboard, restoring: saved, willWrite: willWrite)
+                try write(target.text, to: pasteboard, restoring: saved)
                 return target.text
             case .snapshotAgain:
                 log.notice("clipboard changed while checking the field; saving it again")
@@ -234,10 +233,8 @@ enum TextInserter {
 
     /// The last checks and the write, with no suspension point, so nothing changes between
     /// them: Secure Event Input, then the clipboard swap and ⌘V.
-    private static func write(_ text: String, to pasteboard: NSPasteboard, restoring saved: Snapshot,
-                              willWrite: () -> Void) throws {
+    private static func write(_ text: String, to pasteboard: NSPasteboard, restoring saved: Snapshot) throws {
         guard !IsSecureEventInputEnabled() else { throw Failure.secureInput }
-        willWrite()
         pasteboard.clearContents()
         let item = NSPasteboardItem()
         item.setString(text, forType: .string)
@@ -281,7 +278,7 @@ enum TextInserter {
 
     /// Checks the field, then types the text in chunks, checking before each later chunk
     /// that the field checked still has focus and secure input is off. Returns the text typed.
-    private static func type(_ text: String, evidence: Evidence, willWrite: () -> Void) async throws -> String {
+    private static func type(_ text: String, evidence: Evidence) async throws -> String {
         let target = try await checkedField(for: text, evidence: evidence)
         let pid = target.pid
         let source = CGEventSource(stateID: .privateState)
@@ -302,18 +299,11 @@ enum TextInserter {
                 }
             } else {
                 guard !IsSecureEventInputEnabled() else { throw Failure.secureInput }
-                willWrite()
             }
             var end = min(start + 20, units.count)
             // Don't split a surrogate pair.
             if end < units.count, UTF16.isTrailSurrogate(units[end]) { end -= 1 }
-            let chunk = Array(units[start..<end])
-            for down in [true, false] {
-                let event = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down)
-                event?.flags = []
-                event?.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
-                event?.post(tap: .cghidEventTap)
-            }
+            postText(Array(units[start..<end]), source: source)
             start = end
             try? await Task.sleep(for: .milliseconds(5))
         }
@@ -332,12 +322,11 @@ enum TextInserter {
 
     /// Sets the selected text of the field just checked. A field that didn't answer may or
     /// may not have taken the text, so that is never retried as a paste.
-    private static func setSelectedText(_ text: String, in field: Field?, willWrite: () -> Void) throws {
+    private static func setSelectedText(_ text: String, in field: Field?) throws {
         guard let field else { throw Failure.accessibilityRejected(.noValue) }
         guard !IsSecureEventInputEnabled() else { throw Failure.secureInput }
         // The check left a 0.25 s limit on this element; a set gets the default (~6 s).
         AXUIElementSetMessagingTimeout(field.element, 0)
-        willWrite()
         switch AXUIElementSetAttributeValue(field.element, kAXSelectedTextAttribute as CFString, text as CFTypeRef) {
         case .success: return
         case .cannotComplete: throw Failure.accessibilityNoAnswer
@@ -368,6 +357,27 @@ enum TextInserter {
         return needsSpace ? " " + text : text
     }
 
+    /// Whether the text right before the caret in `field` is `typed`, with nothing selected.
+    /// Nil when the field doesn't say. Waits at most 0.25 s per read.
+    nonisolated static func caretFollows(_ typed: String, in field: Field?) -> Bool? {
+        guard let element = field?.element else { return nil }
+        AXUIElementSetMessagingTimeout(element, 0.25)
+        var rangeValue: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &rangeValue) == .success,
+              let rangeValue, CFGetTypeID(rangeValue) == AXValueGetTypeID() else { return nil }
+        var selection = CFRange()
+        guard AXValueGetValue(rangeValue as! AXValue, .cfRange, &selection) else { return nil }
+        let length = typed.utf16.count
+        guard selection.length == 0, selection.location >= length else { return false }
+        var range = CFRange(location: selection.location - length, length: length)
+        guard let argument = AXValueCreate(.cfRange, &range) else { return nil }
+        var value: CFTypeRef?
+        guard AXUIElementCopyParameterizedAttributeValue(element, kAXStringForRangeParameterizedAttribute as CFString,
+                                                         argument, &value) == .success,
+              let before = value as? String else { return nil }
+        return LiveEdit.matches(fieldText: before, typed: typed)
+    }
+
     /// Self-test only: the focused element's full text, to check what landed.
     static func focusedTextForTesting() -> String? {
         guard let element = focusedElement() else { return nil }
@@ -393,7 +403,18 @@ enum TextInserter {
         }
     }
 
-    private static func postKey(_ keyCode: CGKeyCode, flags: CGEventFlags) {
+    /// Types `units` as one key event with no modifiers. A private source keeps physically held
+    /// keys (⌥ of the shortcut) out of it.
+    static func postText(_ units: [UInt16], source: CGEventSource?) {
+        for down in [true, false] {
+            let event = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down)
+            event?.flags = []
+            event?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+            event?.post(tap: .cghidEventTap)
+        }
+    }
+
+    static func postKey(_ keyCode: CGKeyCode, flags: CGEventFlags) {
         // A private source keeps physically held keys out of the synthesized event.
         let source = CGEventSource(stateID: .privateState)
         for down in [true, false] {

@@ -1,7 +1,6 @@
 import MurmurCore
 import AppKit
 import AVFoundation
-import Carbon.HIToolbox
 import os
 import SwiftUI
 
@@ -31,18 +30,21 @@ final class DictationController {
     var testAudio: URL?
     /// Set by `--test-no-insert`: keep the text in the menu only.
     var insertsText = true
+    /// Set by `--test-dictation`: type the words as they are spoken whatever the setting
+    /// (`--test-no-live`: never).
+    var typesLive: Bool?
+    /// Turns the ⌫ and Esc hotkeys off (true) and back on while Murmur deletes words it typed.
+    @ObservationIgnored var suspendCancelKeys: (Bool) -> Void = { _ in }
 
     /// Mic loudness, shared with the pill.
     let meter = LevelMeter()
     /// Analyzer with the vocabulary compiled in, reused across dictations.
     @ObservationIgnored let recognizer = PersistentRecognizer()
     @ObservationIgnored let pill: FlowPill
-    @ObservationIgnored let cursorCaption = CursorCaption()
     let history = DictationHistory()
 
     init() {
         pill = FlowPill(meter: meter)
-        cursorCaption.onBoxFrame = { [pill] in pill.avoid($0) }
     }
 
     @ObservationIgnored private var session: DictationSession?
@@ -56,24 +58,14 @@ final class DictationController {
     @ObservationIgnored private var targetApp: NSRunningApplication?
     /// The shortcut's modifiers, which may still be down when the text is inserted.
     @ObservationIgnored private var hotkeyModifiers: CGEventFlags = []
-    /// The live-text setting, read when a recording starts.
-    @ObservationIgnored private var placement = LiveTextPlacement.off
-    /// The last read that answered whether the focused element is a password field. Live
-    /// text shows only from it. Nil after key-down, key-up or a focus change until a read
-    /// answers.
-    @ObservationIgnored private var confirmed: ConfirmedAnchor?
+    /// Types this recording's words into the field as they are spoken; nil with the setting off.
+    @ObservationIgnored private var typer: LiveTyper?
     /// The newest answer about each field this dictation read on whether it is a password
     /// field (key-up included): at release it lets a field that is slow to answer still get its
     /// text, and keeps a known password field refused.
     @ObservationIgnored private var evidence = TextInserter.Evidence()
-    /// Re-reads `confirmed` and `evidence` until the recording ends.
-    @ObservationIgnored private var anchorTask: Task<Void, Never>?
-    /// The latest live text from the session.
-    @ObservationIgnored private var liveCaption = (settled: "", pending: "")
-    /// Between key-up and the first read started after it: only a box already up stays.
-    @ObservationIgnored private var recheckingAtKeyUp = false
-    /// Set right before the text is written: no live words show after that.
-    @ObservationIgnored private var liveTextEnded = false
+    /// Re-reads `evidence` until the recording ends.
+    @ObservationIgnored private var focusTask: Task<Void, Never>?
     @ObservationIgnored var onError: ((DictationError) -> Void)?
     private static let log = Logger(subsystem: "io.github.garfield-oo7.Murmur", category: "dictation")
 
@@ -97,10 +89,14 @@ final class DictationController {
         Self.log.notice("restarted")
         isRestarting = true
         session = nil
-        pill.listening() // clears the caption; bars wait for the new mic start
-        stopLiveText()
+        pill.listening() // bars wait for the new mic start
+        focusTask?.cancel()
         let oldStart = startTask
+        let oldTyper = typer
+        typer = nil
         Task {
+            // The words typed so far go before the new recording types any.
+            await oldTyper?.erase()
             _ = await oldStart?.value
             await old.cancel()
             self.isRestarting = false
@@ -123,26 +119,20 @@ final class DictationController {
 
         let session = DictationSession(pressedAt: pressedAt, recognizer: recognizer, meter: meter, testAudio: testAudio)
         self.session = session
-        placement = .current
-        // Above the waveform with no waveform shows nothing.
-        if placement == .pill, !pill.isEnabled { placement = .off }
-        confirmed = nil
         evidence = TextInserter.Evidence()
-        liveCaption = ("", "")
-        recheckingAtKeyUp = false
-        liveTextEnded = false
-        // The last recording's panel may still be fading out.
-        cursorCaption.hide()
-        if placement != .off || logsTranscripts {
+        let typer = insertsText && (typesLive ?? LiveTyper.isEnabled)
+            ? LiveTyper(evidence: evidence, suspendCancelKeys: suspendCancelKeys) : nil
+        self.typer = typer
+        if typer != nil || logsTranscripts {
             session.onLiveText = { [weak self, weak session] settled, pending in
-                guard let self, let session, self.session === session else { return }
-                self.liveCaption = (settled, pending)
-                self.showLiveText()
+                // Only while the key is held: the release writes the final text itself.
+                guard let self, let session, self.session === session, self.state != .finalizing else { return }
+                typer?.show(settled: settled, pending: pending)
                 if self.logsTranscripts { Self.log.notice("live: \(settled, privacy: .public) [\(pending, privacy: .public)]") }
             }
         }
-        // Also with live text off, for the password-field check at release.
-        trackAnchor(of: session)
+        // Also with live typing off, for the password-field check at release.
+        trackFocus(of: session, asksForTree: typer != nil)
         // The mic needs ~0.25 s to deliver audio; the sound and the bars coming alive
         // mean "go ahead and speak".
         session.onMicLive = { [weak self, weak session] in
@@ -180,15 +170,9 @@ final class DictationController {
         }
         state = .finalizing
         pill.transcribing()
-        // The final words show only once a read started now finds no password field. A box
-        // keeps the words it drew meanwhile; it never shows the final text.
-        if placement != .off {
-            if cursorCaption.showsBox { recheckingAtKeyUp = true } else { confirmed = nil }
-            showLiveText()
-            trackAnchor(of: session)
-        }
         let startTask = self.startTask
         let pressedAt = self.pressedAt
+        let typer = self.typer
         Task {
             guard await startTask?.value == true, self.session === session else { return }
             let app = self.targetApp
@@ -214,20 +198,25 @@ final class DictationController {
                 if self.logsTranscripts { Self.log.notice("transcript: \(text, privacy: .public)") }
             }
             do {
-                if !text.isEmpty, self.insertsText {
+                switch await typer?.finish(with: text) ?? .nothingTyped {
+                case .written:
+                    Self.log.notice("live words turned into the final text, key-up→done \(ms(.now - releasedAt), privacy: .public)")
+                    if !text.isEmpty { record(text, .inserted, nil) }
+                    await self.logLanded(text)
+                case .leftAsIs(let reason):
+                    if !text.isEmpty {
+                        record(text, .notInserted, "The field changed while you spoke (\(reason)), so Murmur left the words as they were.")
+                    }
+                    await self.logLanded(text)
+                case .nothingTyped where !text.isEmpty && self.insertsText:
                     try await self.insert(text, releasedAt: releasedAt)
                     record(text, .inserted, nil)
-                    if self.logsTranscripts {
-                        try? await Task.sleep(for: .milliseconds(500))
-                        let landed = TextInserter.focusedTextForTesting() ?? "(unreadable)"
-                        Self.log.notice("focused text after insert: \(landed, privacy: .public)")
-                    }
-                } else if !text.isEmpty {
-                    record(text, .notInserted, nil)
+                    await self.logLanded(text)
+                case .nothingTyped:
+                    if !text.isEmpty { record(text, .notInserted, nil) }
                 }
                 if self.session === session {
                     self.pill.finished()
-                    self.cursorCaption.finished()
                     self.reset()
                     // Pop once the clipboard holds what the user had copied again, unless the
                     // next dictation has started by then.
@@ -258,7 +247,8 @@ final class DictationController {
         }
         guard let session, state != .idle else { return }
         reset()
-        stopLiveText()
+        let typer = self.typer
+        Task { await typer?.erase() }
         if quietly {
             pill.finished()
         } else {
@@ -273,109 +263,45 @@ final class DictationController {
         }
     }
 
-    // MARK: Live text
+    // MARK: Focus
 
-    /// Reads where the focused text field is now and every 0.5 s until the text is in, so the
-    /// live text follows focus and hides in a password field.
-    private func trackAnchor(of session: DictationSession) {
-        anchorTask?.cancel()
-        let reads: TextAnchor.Reads = switch placement {
-        case .box: .box
-        case .cursor: .field
-        case .pill, .off: .secureOnly
-        }
-        anchorTask = Task {
+    /// Reads every 0.5 s until the text is in which field has focus and whether it is a
+    /// password field, for the check before writing. `asksForTree`: Electron apps and Firefox
+    /// are asked to expose their text fields.
+    private func trackFocus(of session: DictationSession, asksForTree: Bool) {
+        focusTask?.cancel()
+        focusTask = Task {
             while !Task.isCancelled {
                 let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
-                let height = NSScreen.screens.first?.frame.height ?? 0
-                let read = await Task.detached {
-                    pid.map { TextAnchor.resolve(pid: $0, primaryScreenHeight: height, reads: reads) }
-                        ?? TextAnchor.Read(anchor: .noField, element: nil)
-                }.value
+                let read = await Task.detached { pid.flatMap { FocusedField.read(pid: $0, asksForTree: asksForTree) } }.value
                 guard !Task.isCancelled, self.session === session else { return }
                 var owner: pid_t = 0
-                if let element = read.element, let subrole = read.subrole,
-                   AXUIElementGetPid(element, &owner) == .success {
-                    self.evidence.record(subrole, about: TextInserter.Field(pid: owner, element: element))
+                if let read, AXUIElementGetPid(read.element, &owner) == .success {
+                    self.evidence.record(read.subrole, about: TextInserter.Field(pid: owner, element: read.element))
                 }
-                let rechecked = self.recheckingAtKeyUp
-                self.recheckingAtKeyUp = false
-                guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
-                    // Read from an app that has lost focus since: read the new one now.
-                    self.confirmed = nil
-                    self.showLiveText()
-                    continue
-                }
-                // The read started at key-up must answer for the box to stay.
-                let sameField = self.confirmed?.covers(pid: pid, element: read.element) == true
-                    && !(rechecked && read.anchor == .unknown)
-                if read.boxTimedOut, sameField, let kept = self.confirmed, case .box = kept.anchor,
-                   read.anchor.fieldFrame == kept.panelAnchor.fieldFrame {
-                    // Box reads that timed out on a field that hasn't moved keep its box until it is
-                    // too old, then the panel goes where this read found the caret.
-                    self.confirmed = ConfirmedAnchor(pid: pid, element: read.element, anchor: kept.anchor,
-                                                     panelAnchor: read.anchor)
-                } else if read.anchor != .unknown {
-                    self.confirmed = ConfirmedAnchor(pid: pid, element: read.element, anchor: read.anchor,
-                                                     panelAnchor: read.panelAnchor)
-                } else if !sameField {
-                    // No answer, and not about the field already checked: it may be a password field.
-                    self.confirmed = nil
-                }
-                // After key-up the box's words belong to its field; another field gets none.
-                if self.state == .finalizing, !sameField, self.cursorCaption.showsBox { self.cursorCaption.hide() }
-                self.showLiveText()
                 try? await Task.sleep(for: .milliseconds(500))
             }
         }
-    }
-
-    /// Shows the latest live text where the setting and the focused field allow: inside the
-    /// text field, in the panel at the text cursor, in the pill's caption, or nowhere
-    /// (setting off, a password field, or no read has confirmed the field isn't one).
-    private func showLiveText() {
-        guard !liveTextEnded else { return }
-        let (settled, pending) = liveCaption
-        // Checked on every update: a password field or another app may have taken focus since the last read.
-        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        let anchor = IsSecureEventInputEnabled() ? .secure
-            : confirmed.flatMap { $0.pid == front ? $0.current : nil } ?? .unknown
-        var inPill = false
-        switch (placement, anchor) {
-        case _ where recheckingAtKeyUp:
-            if case .box = anchor { cursorCaption.show(settled: settled, pending: pending, at: anchor, frozen: true) }
-            else { cursorCaption.hide() }
-        case (.off, _), (_, .unknown), (_, .secure):
-            cursorCaption.hide()
-        case (.pill, _), (_, .noField):
-            cursorCaption.hide()
-            inPill = true
-        case (.box, _), (.cursor, _):
-            // `.cursor` reads never find a box, so this is the panel there.
-            cursorCaption.show(settled: settled, pending: pending, at: anchor, frozen: state == .finalizing)
-        }
-        pill.liveText(settled: inPill ? settled : "", pending: inPill ? pending : "")
-    }
-
-    private func stopLiveText() {
-        anchorTask?.cancel()
-        cursorCaption.hide()
-        pill.liveText(settled: "", pending: "")
     }
 
     // MARK: Helpers
 
     private func insert(_ text: String, releasedAt: ContinuousClock.Instant) async throws {
         do {
-            // Right before the first write: no live words over the text going in.
-            try await TextInserter.insert(text, holding: hotkeyModifiers, releasedAt: releasedAt, evidence: evidence) {
-                self.liveTextEnded = true
-                // No fade: the pill's caption is gone before the text lands.
-                withTransaction(\.disablesAnimations, true) { self.stopLiveText() }
-            }
+            try await TextInserter.insert(text, holding: hotkeyModifiers, releasedAt: releasedAt, evidence: evidence)
         } catch TextInserter.Failure.notTrusted {
             throw DictationError.accessibilityNotAllowed
         }
+    }
+
+    /// Self-test: whether the focused field ends with the text, once.
+    private func logLanded(_ text: String) async {
+        guard logsTranscripts else { return }
+        try? await Task.sleep(for: .milliseconds(500))
+        let landed = TextInserter.focusedTextForTesting()
+        let typed = LiveEdit.typeable(text)
+        let matched = landed.map { $0.hasSuffix(typed) && $0.components(separatedBy: typed).count == 2 } ?? false
+        Self.log.notice("focused text after insert (matched: \(matched ? "yes" : "no"), privacy: .public): \(landed ?? "(unreadable)", privacy: .public)")
     }
 
     private func record(_ session: DictationSession, app: NSRunningApplication?, held: Duration,
@@ -390,7 +316,7 @@ final class DictationController {
     private func reset() {
         session = nil
         state = .idle
-        anchorTask?.cancel()
+        focusTask?.cancel()
     }
 
     private func fail(_ error: DictationError) {
@@ -399,7 +325,6 @@ final class DictationController {
     }
 
     private func fail(message: String) {
-        stopLiveText()
         lastError = message
         Sound.cancel.play()
         pill.failed()
@@ -420,28 +345,6 @@ final class DictationController {
             finalize en \(t.englishFinalize.map(ms) ?? "–", privacy: .public) hi \(t.hinglishFinalize.map(ms) ?? "–", privacy: .public), \
             release→text \(ms(t.releaseToText), privacy: .public)
             """)
-    }
-}
-
-/// A read that answered whether the focused element is a password field.
-private struct ConfirmedAnchor {
-    let pid: pid_t?
-    let element: AXUIElement?
-    let anchor: TextAnchor
-    /// The caret or field a `.box` stands in for.
-    let panelAnchor: TextAnchor
-
-    /// `anchor`, or once a box's read is too old to trust its geometry, the panel's.
-    var current: TextAnchor {
-        if case .box(let box) = anchor, ContinuousClock.now - box.readAt > CursorCaption.boxLifetime { return panelAnchor }
-        return anchor
-    }
-
-    /// Whether a read that got no answer may keep this anchor: the same app and the same
-    /// element. A read that couldn't name the element may be about a password field.
-    func covers(pid: pid_t?, element: AXUIElement?) -> Bool {
-        guard pid == self.pid, let element else { return false }
-        return self.element.map { CFEqual($0, element) } ?? false
     }
 }
 

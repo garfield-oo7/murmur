@@ -32,6 +32,15 @@ public enum LiveEdit {
         String(text.map { $0.isNewline ? " " : $0 })
     }
 
+    /// Whether `fieldText`, read back from the field, is what Murmur typed there. Case and
+    /// curly quotes don't count: apps change them as the words are typed.
+    public static func matches(fieldText: String, typed: String) -> Bool {
+        func folded(_ text: String) -> String {
+            String(text.lowercased().map { "‘’".contains($0) ? "'" : "“”".contains($0) ? "\"" : $0 })
+        }
+        return folded(fieldText) == folded(typed)
+    }
+
     /// The edit from `typed`, what is in the field, to `target`: keep what they share at the
     /// start, delete the rest of `typed` and type the rest of `target`.
     public static func edit(from typed: String, to target: String) -> Edit {
