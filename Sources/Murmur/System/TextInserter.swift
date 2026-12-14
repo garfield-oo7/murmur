@@ -55,7 +55,7 @@ enum TextInserter {
         static func == (a: Field, b: Field) -> Bool { a.pid == b.pid && CFEqual(a.element, b.element) }
     }
 
-    typealias Verdict = WriteSafety.Verdict<Field>
+    typealias Evidence = WriteSafety.Evidence<Field>
 
     static let methodKey = "insertionMethod"
     static var method: Method {
@@ -65,11 +65,11 @@ enum TextInserter {
     private static let log = Logger(subsystem: "io.github.garfield-oo7.Murmur", category: "insert")
 
     /// `hotkey`: the dictation shortcut's modifiers, which may still be down at release.
-    /// `releasedAt`: when the shortcut was released, for the log. `verdict`: the latest answer
-    /// from the hold on whether the focused field is a password field, asked after each read.
+    /// `releasedAt`: when the shortcut was released, for the log. `evidence`: this dictation's
+    /// answers on which fields are password fields, which the checks add their own reads to.
     /// `willWrite` runs right before the first write, after every check.
     static func insert(_ text: String, holding hotkey: CGEventFlags, releasedAt: ContinuousClock.Instant,
-                       verdict: () -> Verdict?, willWrite: () -> Void) async throws {
+                       evidence: Evidence, willWrite: () -> Void) async throws {
         guard AXIsProcessTrusted() else { throw Failure.notTrusted }
         // Secure Event Input (password fields, Terminal's Secure Keyboard Entry) drops
         // synthesized key events, so paste and typing would silently do nothing.
@@ -83,18 +83,18 @@ enum TextInserter {
         var inserted = text
         switch method {
         case .paste:
-            inserted = try await paste(text, verdict: verdict, willWrite: willWrite)
+            inserted = try await paste(text, evidence: evidence, willWrite: willWrite)
         case .type:
-            inserted = try await type(text, verdict: verdict, willWrite: willWrite)
+            inserted = try await type(text, evidence: evidence, willWrite: willWrite)
         case .accessibility:
-            let target = try await checkedField(for: text, verdict: verdict)
+            let target = try await checkedField(for: text, evidence: evidence)
             inserted = target.text
             do {
                 try setSelectedText(target.text, in: target.field, willWrite: willWrite)
             } catch Failure.accessibilityRejected(let error) {
                 log.notice("AX insert failed in \(app, privacy: .public) (AX error \(error.rawValue, privacy: .public)); pasting instead")
                 // Focus may have moved meanwhile: the paste works out the space for its own field.
-                inserted = try await paste(text, verdict: verdict, willWrite: willWrite)
+                inserted = try await paste(text, evidence: evidence, willWrite: willWrite)
             }
         }
         log.notice("""
@@ -115,13 +115,13 @@ enum TextInserter {
     /// Reads the focused field off the main actor and refuses a password field, or a field
     /// the app doesn't answer for that no read during the hold vouched for. Then adds the
     /// leading space and checks the same field still has focus.
-    private static func checkedField(for text: String, verdict: () -> Verdict?) async throws -> Target {
+    private static func checkedField(for text: String, evidence: Evidence) async throws -> Target {
         let check = await WriteSafety.check(
             frontmost: { NSWorkspace.shared.frontmostApplication?.processIdentifier },
             focused: { pid in await Task.detached { pid.map(focused) ?? .noElement(.noValue) }.value },
             subrole: { field in await Task.detached { subrole(of: field) }.value },
             spaced: { field in await Task.detached { withLeadingSpaceIfNeeded(text, in: field) }.value },
-            verdict: verdict,
+            evidence: evidence,
             moved: { from, to in
                 log.notice("""
                     focus moved during the checks: app pid \(describe(from.app), privacy: .public) → \(describe(to.app), privacy: .public), \
@@ -174,7 +174,7 @@ enum TextInserter {
             return .noElement(result)
         }
         let element = focused as! AXUIElement
-        // The element's own pid, as the verdict has it: an app may serve it from a helper process.
+        // The element's own pid, as the hold's reads have it: an app may serve it from a helper process.
         var owner = pid
         AXUIElementGetPid(element, &owner)
         return .element(Field(pid: owner, element: element))
@@ -185,8 +185,7 @@ enum TextInserter {
         AXUIElementSetMessagingTimeout(field.element, 0.25)
         var subrole: CFTypeRef?
         let result = AXUIElementCopyAttributeValue(field.element, kAXSubroleAttribute as CFString, &subrole)
-        guard result == .success else { return .failed(result) }
-        return subrole as? String == kAXSecureTextFieldSubrole ? .secure : .notSecure
+        return WriteSafety.Subrole(result, subrole: subrole as? String)
     }
 
     /// Before a later chunk: `field`'s subrole, then who has focus in the app with `pid`, so the
@@ -212,14 +211,14 @@ enum TextInserter {
 
     /// Checks the field, then pastes through the clipboard and puts the user's clipboard
     /// back. Returns the text pasted.
-    private static func paste(_ text: String, verdict: () -> Verdict?, willWrite: () -> Void) async throws -> String {
+    private static func paste(_ text: String, evidence: Evidence, willWrite: () -> Void) async throws -> String {
         await clipboardRestored()
         let pasteboard = NSPasteboard.general
         var retried = false
         while true {
             let change = pasteboard.changeCount
             let saved = snapshot(pasteboard)
-            let target = try await checkedField(for: text, verdict: verdict)
+            let target = try await checkedField(for: text, evidence: evidence)
             switch WriteSafety.clipboardStep(changed: pasteboard.changeCount != change, retried: retried) {
             case .write:
                 try write(target.text, to: pasteboard, restoring: saved, willWrite: willWrite)
@@ -282,8 +281,8 @@ enum TextInserter {
 
     /// Checks the field, then types the text in chunks, checking before each later chunk
     /// that the field checked still has focus and secure input is off. Returns the text typed.
-    private static func type(_ text: String, verdict: () -> Verdict?, willWrite: () -> Void) async throws -> String {
-        let target = try await checkedField(for: text, verdict: verdict)
+    private static func type(_ text: String, evidence: Evidence, willWrite: () -> Void) async throws -> String {
+        let target = try await checkedField(for: text, evidence: evidence)
         let pid = target.pid
         let source = CGEventSource(stateID: .privateState)
         let units = Array(target.text.utf16)

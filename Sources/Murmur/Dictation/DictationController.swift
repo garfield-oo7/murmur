@@ -62,13 +62,11 @@ final class DictationController {
     /// text shows only from it. Nil after key-down, key-up or a focus change until a read
     /// answers.
     @ObservationIgnored private var confirmed: ConfirmedAnchor?
-    /// The last completed answer on whether the focused element is a password field, kept
-    /// for the whole dictation (key-up included): at release it lets a field that is slow to
-    /// answer still get its text.
-    @ObservationIgnored private var verdict: TextInserter.Verdict?
-    /// Completed reads so far, the stamp of the next `verdict`.
-    @ObservationIgnored private var verdictCount = 0
-    /// Re-reads `confirmed` and `verdict` until the recording ends.
+    /// The newest answer about each field this dictation read on whether it is a password
+    /// field (key-up included): at release it lets a field that is slow to answer still get its
+    /// text, and keeps a known password field refused.
+    @ObservationIgnored private var evidence = TextInserter.Evidence()
+    /// Re-reads `confirmed` and `evidence` until the recording ends.
     @ObservationIgnored private var anchorTask: Task<Void, Never>?
     /// The latest live text from the session.
     @ObservationIgnored private var liveCaption = (settled: "", pending: "")
@@ -129,7 +127,7 @@ final class DictationController {
         // Above the waveform with no waveform shows nothing.
         if placement == .pill, !pill.isEnabled { placement = .off }
         confirmed = nil
-        verdict = nil
+        evidence = TextInserter.Evidence()
         liveCaption = ("", "")
         recheckingAtKeyUp = false
         liveTextEnded = false
@@ -295,13 +293,10 @@ final class DictationController {
                         ?? TextAnchor.Read(anchor: .noField, element: nil)
                 }.value
                 guard !Task.isCancelled, self.session === session else { return }
-                // Only a completed subrole read changes the verdict; a timeout leaves it.
                 var owner: pid_t = 0
-                if let element = read.element, let secure = read.subroleSecure,
+                if let element = read.element, let subrole = read.subrole,
                    AXUIElementGetPid(element, &owner) == .success {
-                    self.verdictCount += 1
-                    self.verdict = TextInserter.Verdict(element: TextInserter.Field(pid: owner, element: element),
-                                                        secure: secure, stamp: self.verdictCount)
+                    self.evidence.record(subrole, about: TextInserter.Field(pid: owner, element: element))
                 }
                 let rechecked = self.recheckingAtKeyUp
                 self.recheckingAtKeyUp = false
@@ -372,7 +367,7 @@ final class DictationController {
     private func insert(_ text: String, releasedAt: ContinuousClock.Instant) async throws {
         do {
             // Right before the first write: no live words over the text going in.
-            try await TextInserter.insert(text, holding: hotkeyModifiers, releasedAt: releasedAt, verdict: { self.verdict }) {
+            try await TextInserter.insert(text, holding: hotkeyModifiers, releasedAt: releasedAt, evidence: evidence) {
                 self.liveTextEnded = true
                 // No fade: the pill's caption is gone before the text lands.
                 withTransaction(\.disablesAnimations, true) { self.stopLiveText() }

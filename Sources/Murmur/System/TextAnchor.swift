@@ -48,18 +48,18 @@ nonisolated enum TextAnchor: Equatable, Sendable {
     struct Read: @unchecked Sendable { // AXUIElement can be used from any thread.
         let anchor: TextAnchor
         let element: AXUIElement?
-        /// Whether the element is a password field, if its subrole read completed.
-        let subroleSecure: Bool?
+        /// The element's subrole read, if one was made.
+        let subrole: WriteSafety.Subrole?
         /// `anchor`, or the caret or field a `.box` stands in for, for the caret panel.
         let panelAnchor: TextAnchor
         /// The box reads timed out, so `anchor` is the caret or field only for want of an answer.
         let boxTimedOut: Bool
 
-        init(anchor: TextAnchor, element: AXUIElement?, subroleSecure: Bool? = nil, panelAnchor: TextAnchor? = nil,
-             boxTimedOut: Bool = false) {
+        init(anchor: TextAnchor, element: AXUIElement?, subrole: WriteSafety.Subrole? = nil,
+             panelAnchor: TextAnchor? = nil, boxTimedOut: Bool = false) {
             self.anchor = anchor
             self.element = element
-            self.subroleSecure = subroleSecure
+            self.subrole = subrole
             self.panelAnchor = panelAnchor ?? anchor
             self.boxTimedOut = boxTimedOut
         }
@@ -102,17 +102,20 @@ nonisolated enum TextAnchor: Equatable, Sendable {
         }
         let element = focused as! AXUIElement
         AXUIElementSetMessagingTimeout(element, 0.25)
-        var subrole: CFTypeRef?
-        switch AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subrole) {
-        case .success where subrole as? String == kAXSecureTextFieldSubrole:
+        var value: CFTypeRef?
+        let subrole = WriteSafety.Subrole(AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &value),
+                                          subrole: value as? String)
+        switch subrole {
+        case .secure:
             // Whether password fields turn Secure Event Input on, which is checked first.
             note("pid \(pid): password field, secure input \(IsSecureEventInputEnabled() ? "on" : "off")")
-            return Read(anchor: .secure, element: element, subroleSecure: true)
-        case .success, .noValue, .attributeUnsupported: break
-        case .cannotComplete: return Read(anchor: .unknown, element: element)
-        default: return Read(anchor: .unknown, element: nil)
+            return Read(anchor: .secure, element: element, subrole: subrole)
+        // A field with no subrole shows live text, but its read is no answer for the write.
+        case .notSecure, .failed(.noValue), .failed(.attributeUnsupported): break
+        case .failed(.cannotComplete): return Read(anchor: .unknown, element: element)
+        case .failed: return Read(anchor: .unknown, element: nil)
         }
-        if reads == .secureOnly { return Read(anchor: .noField, element: element, subroleSecure: false) }
+        if reads == .secureOnly { return Read(anchor: .noField, element: element, subrole: subrole) }
         let anchor = (try? geometry(of: element, primaryScreenHeight: primaryScreenHeight)) ?? .unknown
         var role: CFTypeRef?
         AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role)
@@ -123,7 +126,7 @@ nonisolated enum TextAnchor: Equatable, Sendable {
         }
         guard reads == .box, let field else {
             note(found)
-            return Read(anchor: anchor, element: element, subroleSecure: false)
+            return Read(anchor: anchor, element: element, subrole: subrole)
         }
         var facts: [String] = []
         let box: BoxAnchor?
@@ -138,7 +141,7 @@ nonisolated enum TextAnchor: Equatable, Sendable {
         }
         let ms = (ContinuousClock.now - started) / .milliseconds(1)
         note("\(found), box: \(facts.joined(separator: ", "))", detail: String(format: " (read %.0f ms)", ms))
-        return Read(anchor: box.map(TextAnchor.box) ?? anchor, element: element, subroleSecure: false,
+        return Read(anchor: box.map(TextAnchor.box) ?? anchor, element: element, subrole: subrole,
                     panelAnchor: anchor, boxTimedOut: timedOut)
     }
 

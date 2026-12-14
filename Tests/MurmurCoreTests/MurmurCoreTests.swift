@@ -891,7 +891,9 @@ private let vocabulary = Vocabulary(text: """
 
     /// `answer`: the newest completed answer from earlier reads or the hold.
     private func decide(_ reads: Reads, answer: (Field, secure: Bool)? = nil) -> WriteSafety.Decision {
-        WriteSafety.decide(reads, answers: answer.map { [($0.0, $0.secure)] } ?? [])
+        let evidence = WriteSafety.Evidence<Field>()
+        if let answer { evidence.record(answer.secure ? .secure : .notSecure, about: answer.0) }
+        return WriteSafety.decide(reads, evidence: evidence)
     }
 
     @Test func aCompletedSubroleReadDecides() {
@@ -903,6 +905,14 @@ private let vocabulary = Vocabulary(text: """
     @Test func aFieldWithNoSubroleIsNotAPasswordField() {
         #expect(decide(.element(field, .failed(.noValue))) == .write)
         #expect(decide(.element(field, .failed(.attributeUnsupported))) == .write)
+    }
+
+    /// Both readers, during the hold and before writing, sort a subrole read the same way.
+    @Test func onlyASubroleReadThatSucceedsAnswers() {
+        #expect(WriteSafety.Subrole(.success, subrole: "AXSecureTextField") == .secure)
+        #expect(WriteSafety.Subrole(.success, subrole: "AXSearchField") == .notSecure)
+        #expect(WriteSafety.Subrole(.noValue, subrole: nil) == .failed(.noValue))
+        #expect(WriteSafety.Subrole(.attributeUnsupported, subrole: nil) == .failed(.attributeUnsupported))
     }
 
     @Test func anAppThatSaysNoFieldHasFocusGetsTheText() {
@@ -920,7 +930,7 @@ private let vocabulary = Vocabulary(text: """
         #expect(decide(timeout, answer: (Field(pid: 2, id: "composer"), secure: false)) == .refuse(.unconfirmedField))
     }
 
-    @Test func noFocusedElementAfterATimeoutIsRefusedWhateverTheVerdict() {
+    @Test func noFocusedElementAfterATimeoutIsRefusedWhateverTheHoldFound() {
         #expect(decide(.noElement(.cannotComplete)) == .refuse(.unconfirmedField))
         #expect(decide(.noElement(.cannotComplete), answer: (field, secure: false)) == .refuse(.unconfirmedField))
     }
@@ -946,24 +956,26 @@ private let vocabulary = Vocabulary(text: """
         var front: Int32 = 1
         var focused: WriteSafety.Focus<Field>
         var subroles: [String: [WriteSafety.Subrole]] = [:]
-        private(set) var verdict: WriteSafety.Verdict<Field>?
+        let evidence = WriteSafety.Evidence<Field>()
         var onRead: (inout Run, Read) -> Void = { _, _ in }
         private(set) var reads: [Read] = []
         private(set) var spacedFor: [Field?] = []
         private(set) var moves = 0
-        private var stamp = 0
 
         init(focused: WriteSafety.Focus<Field>, subroles: [String: [WriteSafety.Subrole]] = [:],
-             verdict: (Field, secure: Bool)? = nil) {
+             held: (Field, secure: Bool)? = nil) {
             self.focused = focused
             self.subroles = subroles
-            if let verdict { hold(verdict.0, secure: verdict.secure) }
+            if let held { hold(held.0, secure: held.secure) }
         }
 
-        /// A completed read during the hold, as the controller records it.
-        mutating func hold(_ field: Field, secure: Bool) {
-            stamp += 1
-            verdict = WriteSafety.Verdict(element: field, secure: secure, stamp: stamp)
+        /// A read during the hold, as the controller records it.
+        func hold(_ field: Field, _ subrole: WriteSafety.Subrole) {
+            evidence.record(subrole, about: field)
+        }
+
+        func hold(_ field: Field, secure: Bool) {
+            hold(field, secure ? .secure : .notSecure)
         }
 
         mutating func check() async -> WriteSafety.Check<Int32, Field> {
@@ -987,7 +999,7 @@ private let vocabulary = Vocabulary(text: """
                     spacedFor.append(field)
                     return field.map { " text for \($0.id)" } ?? "text"
                 },
-                verdict: { verdict },
+                evidence: evidence,
                 moved: { _, _ in moves += 1 })
         }
     }
@@ -1017,23 +1029,23 @@ private let vocabulary = Vocabulary(text: """
     }
 
     @Test func aCompletedReadWinsOverAnOlderAnswerFromTheHold() async {
-        var revealed = Run(focused: .element(field), verdict: (field, secure: true))
+        var revealed = Run(focused: .element(field), held: (field, secure: true))
         #expect(written(await revealed.check())?.field == field)
-        var hidden = Run(focused: .element(field), subroles: ["composer": [.secure]], verdict: (field, secure: false))
+        var hidden = Run(focused: .element(field), subroles: ["composer": [.secure]], held: (field, secure: false))
         #expect(refusal(await hidden.check()) == .passwordField)
     }
 
-    @Test func aPasswordVerdictThatArrivesDuringTheReadDecides() async {
+    @Test func aPasswordAnswerThatArrivesDuringTheReadDecides() async {
         // Field A was checked during the hold; field B takes focus, the hold's read finds B secure while
         // the release's read is out, and B's subrole read then fails with an error that isn't a timeout.
         var run = Run(focused: .element(password), subroles: ["password": [.failed(.failure)]],
-                      verdict: (field, secure: false))
+                      held: (field, secure: false))
         run.onRead = { run, read in if read == .subrole("password", 1) { run.hold(password, secure: true) } }
         #expect(refusal(await run.check()) == .passwordField)
         #expect(run.spacedFor.isEmpty)
     }
 
-    @Test func aPasswordVerdictThatArrivesDuringTheSecondReadDecides() async {
+    @Test func aPasswordAnswerThatArrivesDuringTheSecondReadDecides() async {
         // The first read finds the field not secure; the hold then finds it secure (a "show password"
         // toggle) while the read after the space is out, and that read fails.
         var run = Run(focused: .element(field), subroles: ["composer": [.notSecure, .failed(.failure)]])
@@ -1045,12 +1057,12 @@ private let vocabulary = Vocabulary(text: """
         // The hold found the field secure; the first read finds it not secure (revealed); the user hides
         // it again and the hold confirms secure, the same answer as before; the read after the space fails.
         var run = Run(focused: .element(field), subroles: ["composer": [.notSecure, .failed(.failure)]],
-                      verdict: (field, secure: true))
+                      held: (field, secure: true))
         run.onRead = { run, read in if read == .subrole("composer", 2) { run.hold(field, secure: true) } }
         #expect(refusal(await run.check()) == .passwordField)
     }
 
-    @Test func aPasswordVerdictThatArrivesDuringTheLastFocusReadDecides() async {
+    @Test func aPasswordAnswerThatArrivesDuringTheLastFocusReadDecides() async {
         var run = Run(focused: .element(field))
         run.onRead = { run, read in if read == .focus(2) { run.hold(field, secure: true) } }
         #expect(refusal(await run.check()) == .passwordField)
@@ -1118,7 +1130,35 @@ private let vocabulary = Vocabulary(text: """
             if read == .focus(2) { run.focused = .element(password); run.hold(password, secure: true) }
             if read == .focus(3) { run.focused = .noElement(.failure); run.hold(password, secure: false) }
         }
-        #expect(written(await run.check())?.field == nil)
+        let result = written(await run.check())
+        #expect(result != nil)
+        #expect(result?.field == nil)
+    }
+
+    /// The hold finds a password field, then another field; at release focus is back on the
+    /// password field and its reads fail. The answer about the other field doesn't clear it.
+    @Test func aPasswordAnswerFromTheHoldOutlivesAnAnswerAboutAnotherField() async {
+        var fieldless = Run(focused: .noElement(.failure))
+        fieldless.hold(password, secure: true)
+        fieldless.hold(field, secure: false)
+        #expect(refusal(await fieldless.check()) == .passwordField)
+        var named = Run(focused: .element(password), subroles: ["password": [.failed(.failure)]])
+        named.hold(password, secure: true)
+        named.hold(field, secure: false)
+        #expect(refusal(await named.check()) == .passwordField)
+    }
+
+    /// A hold read that finds no subrole is no answer, so the password answer stands through
+    /// timeouts at release. A completed read that finds it isn't one (revealed) replaces it.
+    @Test func onlyACompletedReadReplacesAPasswordAnswer() async {
+        var missing = Run(focused: .element(password), subroles: ["password": [.failed(.cannotComplete)]])
+        missing.hold(password, secure: true)
+        missing.hold(password, .failed(.noValue))
+        #expect(refusal(await missing.check()) == .passwordField)
+        var revealed = Run(focused: .element(password), subroles: ["password": [.failed(.cannotComplete)]])
+        revealed.hold(password, secure: true)
+        revealed.hold(password, secure: false)
+        #expect(written(await revealed.check())?.field == password)
     }
 
     @Test func focusThatMovesDuringTheLastSubroleReadIsNotWritten() async {
@@ -1161,11 +1201,11 @@ private let vocabulary = Vocabulary(text: """
     @Test func aTimeoutAfterTheSpaceReadIsVouchedForByTheReadBeforeIt() async {
         // The first read found the field not secure, newer than the hold's answer.
         var run = Run(focused: .element(field), subroles: ["composer": [.notSecure, .failed(.cannotComplete)]],
-                      verdict: (field, secure: true))
+                      held: (field, secure: true))
         #expect(written(await run.check())?.field == field)
         // With no completed read at all, the hold's answer decides, as at the first read.
         var slow = Run(focused: .element(field), subroles: ["composer": [.failed(.cannotComplete)]],
-                       verdict: (field, secure: false))
+                       held: (field, secure: false))
         #expect(written(await slow.check())?.field == field)
         var unvouched = Run(focused: .element(field), subroles: ["composer": [.failed(.cannotComplete)]])
         #expect(refusal(await unvouched.check()) == .unconfirmedField)
