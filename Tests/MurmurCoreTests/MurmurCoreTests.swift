@@ -522,6 +522,76 @@ private let vocabulary = Vocabulary(text: """
     }
 }
 
+@Suite struct LiveEditTests {
+    /// What a field holding `field` shows after the edit: one ⌫ per deleted character, then the typing.
+    private func applying(_ edit: LiveEdit.Edit, to field: String) -> String {
+        String(field.dropLast(edit.deleting)) + edit.typing
+    }
+
+    @Test func aGuessThatStartsASentenceIsCapitalized() {
+        #expect(LiveEdit.text(settled: "", pending: "the words should go") == "The words should go")
+        #expect(LiveEdit.text(settled: "It works.", pending: "the words") == "It works. The words")
+        #expect(LiveEdit.text(settled: "Really?", pending: " is it") == "Really? Is it")
+        #expect(LiveEdit.text(settled: "So I said", pending: "the words") == "So I said the words")
+        #expect(LiveEdit.text(settled: "Hello", pending: ", there") == "Hello, there")
+        #expect(LiveEdit.text(settled: "Hello there.", pending: "") == "Hello there.")
+        #expect(LiveEdit.text(settled: "", pending: "") == "")
+    }
+
+    @Test func lineBreaksAreTypedAsSpaces() {
+        #expect(LiveEdit.text(settled: "One\ntwo", pending: "three\r\nfour") == "One two three four")
+        #expect(LiveEdit.typeable("a\nb\r\nc\rd") == "a b c d")
+    }
+
+    @Test func aSentenceSettlingOnlyAddsItsPunctuation() {
+        // As measured: the guess is lowercase with no full stop until the sentence settles.
+        let typed = LiveEdit.text(settled: "It works.", pending: "the words should go where I am speaking")
+        let settled = LiveEdit.text(settled: "It works. The words should go where I am speaking.", pending: "")
+        let edit = LiveEdit.edit(from: typed, to: settled)
+        #expect(edit == LiveEdit.Edit(deleting: 0, typing: "."))
+        #expect(applying(edit, to: typed) == settled)
+    }
+
+    @Test func aRevisedSettledTextIsRetypedFromWhereItChanged() {
+        let typed = "So I wanna be talking"
+        let revised = "So I'm going to be talking"
+        let edit = LiveEdit.edit(from: typed, to: revised)
+        #expect(edit == LiveEdit.Edit(deleting: 17, typing: "'m going to be talking"))
+        #expect(applying(edit, to: "Earlier text. " + typed) == "Earlier text. " + revised)
+    }
+
+    @Test func aShorterGuessDeletesOnlyTheEnd() {
+        #expect(LiveEdit.edit(from: "Hello there friend", to: "Hello there") == LiveEdit.Edit(deleting: 7, typing: ""))
+        #expect(LiveEdit.edit(from: "Hello", to: "") == LiveEdit.Edit(deleting: 5, typing: ""))
+        #expect(LiveEdit.edit(from: "", to: "Hello") == LiveEdit.Edit(deleting: 0, typing: "Hello"))
+        #expect(LiveEdit.edit(from: "Same", to: "Same").isEmpty)
+    }
+
+    @Test func emojiAndCombinedMarksDeleteAsOneCharacter() {
+        let edit = LiveEdit.edit(from: "Nice 👍🏽 cafe", to: "Nice 👍🏽 café")
+        #expect(edit == LiveEdit.Edit(deleting: 1, typing: "é"))
+        #expect(LiveEdit.edit(from: "Hi 👨‍👩‍👧", to: "Hi") == LiveEdit.Edit(deleting: 2, typing: ""))
+        // A precomposed and a combining é are the same character: nothing to fix.
+        #expect(LiveEdit.edit(from: "caf\u{E9}", to: "cafe\u{301}").isEmpty)
+    }
+
+    @Test func everyStepOfALiveDictationLeavesTheFieldOnTheNewestWords() {
+        let captions: [(String, String)] = [
+            ("", "so"), ("", "so i wanna"), ("", "so i wanna be talking"),
+            ("So I wanna be talking.", ""), ("So I'm going to be talking.", "and then"),
+            ("So I'm going to be talking.", "and that's"), ("So I'm going to be talking. And that's it.", ""),
+        ]
+        var field = "Notes: "
+        var typed = ""
+        for (settled, pending) in captions {
+            let target = LiveEdit.text(settled: settled, pending: pending)
+            field = applying(LiveEdit.edit(from: typed, to: target), to: field)
+            typed = target
+            #expect(field == "Notes: " + target)
+        }
+    }
+}
+
 @Suite struct CaretPanelLayoutTests {
     private let screen = CGRect(x: 0, y: 0, width: 1800, height: 1140)
 
