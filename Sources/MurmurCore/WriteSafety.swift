@@ -12,17 +12,29 @@ public enum WriteSafety {
         case element(Element, Subrole)
 
         /// The focused element, nil when the app named none.
-        var element: Element? {
+        public var element: Element? {
             if case .element(let element, _) = self { element } else { nil }
         }
 
         /// The subrole read's answer, if it completed.
-        var verdict: Verdict<Element>? {
+        var answer: Answer<Element>? {
             switch self {
-            case .element(let element, .secure): Verdict(element: element, secure: true)
-            case .element(let element, .notSecure): Verdict(element: element, secure: false)
+            case .element(let element, .secure): (element, true)
+            case .element(let element, .notSecure): (element, false)
             default: nil
             }
+        }
+    }
+
+    /// Who has focus in an app.
+    public enum Focus<Element: Equatable>: Equatable {
+        case element(Element)
+        /// The focused-element read failed with this error, after its one retry. `.success`:
+        /// it answered with something that isn't an element.
+        case noElement(AXError)
+
+        public var element: Element? {
+            if case .element(let element) = self { element } else { nil }
         }
     }
 
@@ -36,10 +48,13 @@ public enum WriteSafety {
     public struct Verdict<Element: Equatable>: Equatable {
         public var element: Element
         public var secure: Bool
+        /// Counts up with each completed read, so a repeated answer still shows as a new one.
+        public var stamp: Int
 
-        public init(element: Element, secure: Bool) {
+        public init(element: Element, secure: Bool, stamp: Int) {
             self.element = element
             self.secure = secure
+            self.stamp = stamp
         }
     }
 
@@ -54,20 +69,22 @@ public enum WriteSafety {
         case unconfirmedField
     }
 
-    /// A completed "not a password field" (a subrole that isn't secure, or none, or no
-    /// focused element at all, as today) writes. When the subrole read fails, a completed read
-    /// during the hold about the same field decides; without one, only a timeout refuses.
-    public static func decide<Element>(_ reads: Reads<Element>, verdict: Verdict<Element>?) -> Decision {
+    /// A completed answer on whether `element` is a password field.
+    public typealias Answer<Element> = (element: Element, secure: Bool)
+
+    /// With no focused element, any answer but a timeout writes (as today). For a field, the
+    /// newest of `answers` about it decides (the read's own included); without one, a failed
+    /// subrole read writes unless it timed out.
+    public static func decide<Element>(_ reads: Reads<Element>, answers: [Answer<Element>]) -> Decision {
         switch reads {
         case .noElement(let error):
             return answered(error) ? .write : .refuse(.unconfirmedField)
-        case .element(_, .secure):
-            return .refuse(.passwordField)
-        case .element(_, .notSecure):
-            return .write
-        case .element(let element, .failed(let error)):
-            if let verdict, verdict.element == element { return verdict.secure ? .refuse(.passwordField) : .write }
-            return answered(error) ? .write : .refuse(.unconfirmedField)
+        case .element(let element, let subrole):
+            if let newest = answers.last(where: { $0.element == element }) ?? reads.answer {
+                return newest.secure ? .refuse(.passwordField) : .write
+            }
+            guard case .failed(let error) = subrole, !answered(error) else { return .write }
+            return .refuse(.unconfirmedField)
         }
     }
 
@@ -79,30 +96,60 @@ public enum WriteSafety {
         case refuse(Refusal, reads: Reads<Element>)
     }
 
-    /// The checks right before writing. Reads the front app's focused element and decides on
-    /// it; for one that may be written to, works out the leading space (`spaced`), then reads
-    /// the focus again so the last read before the write is of who has focus. If the app or the
-    /// element changed meanwhile, the space is dropped and the checks start over for the new
-    /// one; a second change refuses. Each decision takes `verdict` as it is once its read is back.
+    /// The checks right before writing. Reads who has focus in the front app and whether that
+    /// field is a password field, and decides; for a field that may be written to, works out the
+    /// leading space (`spaced`), reads the field's subrole again, and last reads who has focus,
+    /// which must still be that field in that app. If not (`moved`), the space is dropped and the
+    /// checks start over; a second change refuses. Every completed answer, from these reads or
+    /// the hold (`verdict`, new when its stamp is), counts in the order it came in: the newest
+    /// one about the field decides.
     public nonisolated(nonsending) static func check<App: Equatable, Element: Equatable>(
         frontmost: () -> App?,
-        focus: nonisolated(nonsending) (App?) async -> Reads<Element>,
+        focused: nonisolated(nonsending) (App?) async -> Focus<Element>,
+        subrole: nonisolated(nonsending) (Element) async -> Subrole,
         spaced: nonisolated(nonsending) (Element?) async -> String,
-        verdict: () -> Verdict<Element>?
+        verdict: () -> Verdict<Element>?,
+        moved: (_ from: (app: App?, focus: Focus<Element>), _ to: (app: App?, focus: Focus<Element>)) -> Void
     ) async -> Check<App, Element> {
+        var answers: [Answer<Element>] = []
+        var stamp: Int?
+        func takeHold() {
+            guard let held = verdict(), held.stamp != stamp else { return }
+            stamp = held.stamp
+            answers.append((held.element, held.secure))
+        }
+        /// The focused field's subrole; a hold answer that came while it was out counts as older.
+        nonisolated(nonsending) func read(_ focus: Focus<Element>) async -> Reads<Element> {
+            switch focus {
+            case .noElement(let error):
+                return .noElement(error)
+            case .element(let element):
+                let reads = Reads.element(element, await subrole(element))
+                takeHold()
+                if let answer = reads.answer { answers.append(answer) }
+                return reads
+            }
+        }
+
+        takeHold()
         var last: Reads<Element> = .noElement(.noValue)
         for _ in 0..<2 {
             let app = frontmost()
-            let reads = await focus(app)
-            let held = verdict()
-            if case .refuse(let refusal) = decide(reads, verdict: held) { return .refuse(refusal, reads: reads) }
-            let text = await spaced(reads.element)
-            last = await focus(app)
-            guard frontmost() == app, last.element == reads.element else { continue }
-            // The newest answer: the hold's if it came during these reads, else the first read's if it completed.
-            let now = verdict()
-            switch decide(last, verdict: now != held ? now : reads.verdict ?? now) {
-            case .write: return .write(app: app, element: reads.element, text: text)
+            let focus = await focused(app)
+            let first = await read(focus)
+            if case .refuse(let refusal) = decide(first, answers: answers) { return .refuse(refusal, reads: first) }
+            let text = await spaced(focus.element)
+            last = await read(focus)
+            let now = await focused(app)
+            takeHold()
+            let front = frontmost()
+            guard front == app, now.element == focus.element else {
+                moved((app, focus), (front, now))
+                continue
+            }
+            if case .noElement(let error) = now { last = .noElement(error) }
+            switch decide(last, answers: answers) {
+            case .write: return .write(app: app, element: focus.element, text: text)
             case .refuse(let refusal): return .refuse(refusal, reads: last)
             }
         }
@@ -150,3 +197,4 @@ public enum WriteSafety {
 
 extension WriteSafety.Reads: Sendable where Element: Sendable {}
 extension WriteSafety.Verdict: Sendable where Element: Sendable {}
+extension WriteSafety.Focus: Sendable where Element: Sendable {}

@@ -66,6 +66,8 @@ final class DictationController {
     /// for the whole dictation (key-up included): at release it lets a field that is slow to
     /// answer still get its text.
     @ObservationIgnored private var verdict: TextInserter.Verdict?
+    /// Completed reads so far, the stamp of the next `verdict`.
+    @ObservationIgnored private var verdictCount = 0
     /// Re-reads `confirmed` and `verdict` until the recording ends.
     @ObservationIgnored private var anchorTask: Task<Void, Never>?
     /// The latest live text from the session.
@@ -297,7 +299,9 @@ final class DictationController {
                 var owner: pid_t = 0
                 if let element = read.element, let secure = read.subroleSecure,
                    AXUIElementGetPid(element, &owner) == .success {
-                    self.verdict = TextInserter.Verdict(element: TextInserter.Field(pid: owner, element: element), secure: secure)
+                    self.verdictCount += 1
+                    self.verdict = TextInserter.Verdict(element: TextInserter.Field(pid: owner, element: element),
+                                                        secure: secure, stamp: self.verdictCount)
                 }
                 let rechecked = self.recheckingAtKeyUp
                 self.recheckingAtKeyUp = false

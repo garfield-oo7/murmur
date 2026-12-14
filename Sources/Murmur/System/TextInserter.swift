@@ -118,9 +118,17 @@ enum TextInserter {
     private static func checkedField(for text: String, verdict: () -> Verdict?, spaced: Bool) async throws -> Target {
         let check = await WriteSafety.check(
             frontmost: { NSWorkspace.shared.frontmostApplication?.processIdentifier },
-            focus: { pid in await Task.detached { pid.map(focus) ?? .noElement(.noValue) }.value },
+            focused: { pid in await Task.detached { pid.map(focused) ?? .noElement(.noValue) }.value },
+            subrole: { field in await Task.detached { subrole(of: field) }.value },
             spaced: { field in spaced ? text : await Task.detached { withLeadingSpaceIfNeeded(text, in: field) }.value },
-            verdict: verdict)
+            verdict: verdict,
+            moved: { from, to in
+                log.notice("""
+                    focus moved during the checks: app pid \(describe(from.app), privacy: .public) → \(describe(to.app), privacy: .public), \
+                    \(describe(from.focus), privacy: .public) → \(describe(to.focus), privacy: .public), \
+                    same element: \(from.focus.element == to.focus.element, privacy: .public)
+                    """)
+            })
         switch check {
         case .write(let pid, let field, let text):
             return Target(pid: pid, field: field, text: text)
@@ -139,11 +147,22 @@ enum TextInserter {
         }
     }
 
-    /// The focused element of the app with `pid` and whether it is a password field. Each
-    /// read waits at most 0.25 s; a focused-element read that times out is tried once more.
-    /// The limit is set on the app's element, never the system-wide one, which would set it
-    /// for every app.
-    nonisolated private static func focus(pid: pid_t) -> WriteSafety.Reads<Field> {
+    nonisolated private static func describe(_ pid: pid_t?) -> String {
+        pid.map(String.init) ?? "none"
+    }
+
+    /// The focus read for the log, without the element.
+    nonisolated private static func describe(_ focus: WriteSafety.Focus<Field>) -> String {
+        switch focus {
+        case .noElement(let error): "no focused element (AX error \(error.rawValue))"
+        case .element(let field): "element of pid \(field.pid)"
+        }
+    }
+
+    /// The focused element of the app with `pid`. Waits at most 0.25 s, and tries once more
+    /// after a timeout. The limit is set on the app's element, never the system-wide one,
+    /// which would set it for every app.
+    nonisolated private static func focused(pid: pid_t) -> WriteSafety.Focus<Field> {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.25)
         var focused: CFTypeRef?
@@ -155,15 +174,29 @@ enum TextInserter {
             return .noElement(result)
         }
         let element = focused as! AXUIElement
-        AXUIElementSetMessagingTimeout(element, 0.25)
-        var subrole: CFTypeRef?
-        let subroleResult = AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subrole)
         // The element's own pid, as the verdict has it: an app may serve it from a helper process.
         var owner = pid
         AXUIElementGetPid(element, &owner)
-        let field = Field(pid: owner, element: element)
-        guard subroleResult == .success else { return .element(field, .failed(subroleResult)) }
-        return .element(field, subrole as? String == kAXSecureTextFieldSubrole ? .secure : .notSecure)
+        return .element(Field(pid: owner, element: element))
+    }
+
+    /// Whether `field` is a password field. Waits at most 0.25 s.
+    nonisolated private static func subrole(of field: Field) -> WriteSafety.Subrole {
+        AXUIElementSetMessagingTimeout(field.element, 0.25)
+        var subrole: CFTypeRef?
+        let result = AXUIElementCopyAttributeValue(field.element, kAXSubroleAttribute as CFString, &subrole)
+        guard result == .success else { return .failed(result) }
+        return subrole as? String == kAXSecureTextFieldSubrole ? .secure : .notSecure
+    }
+
+    /// Before a later chunk: `field`'s subrole, then who has focus in the app with `pid`, so the
+    /// last read is of who has focus. The subrole counts only if `field` still has focus.
+    nonisolated private static func recheck(_ field: Field?, pid: pid_t?) -> WriteSafety.Reads<Field> {
+        let subrole = field.map(subrole(of:))
+        switch pid.map(focused) ?? .noElement(.noValue) {
+        case .noElement(let error): return .noElement(error)
+        case .element(let element): return .element(element, subrole ?? .failed(.noValue))
+        }
     }
 
     // MARK: Paste
@@ -258,11 +291,14 @@ enum TextInserter {
         var start = 0
         while start < units.count {
             if start > 0 {
-                let now = await Task.detached { pid.map(focus) ?? .noElement(.noValue) }.value
+                let now = await Task.detached { recheck(target.field, pid: pid) }.value
                 guard !IsSecureEventInputEnabled(), NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
                       WriteSafety.mayKeepTyping(into: target.field, now: now) else {
                     let typed = String(decoding: units[..<start], as: UTF16.self).count
-                    log.notice("stopped typing after \(typed) chars, \(describe(now), privacy: .public)")
+                    log.notice("""
+                        stopped typing after \(typed) chars, \(describe(now), privacy: .public), \
+                        same element: \(now.element == target.field, privacy: .public)
+                        """)
                     throw Failure.stoppedTyping(after: typed)
                 }
             } else {
