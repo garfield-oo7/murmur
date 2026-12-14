@@ -84,7 +84,7 @@ final class LiveTyper {
         stopLive()
         await enqueue {
             guard let placed = self.placed, !placed.typed.isEmpty else { return }
-            if let reason = await self.refusal(placed, checkingCaret: true) {
+            if let reason = await self.refusalAfterRetries(placed) {
                 Self.log.notice("not erasing: \(reason, privacy: .public)")
                 return
             }
@@ -129,20 +129,34 @@ final class LiveTyper {
             await apply(LiveEdit.edit(from: "", to: target.text))
             return
         }
-        let edit = LiveEdit.edit(from: placed.typed, to: text.isEmpty ? "" : placed.space + text)
-        guard !edit.isEmpty else { return }
-        if let reason = await refusal(placed, checkingCaret: false) {
-            live = false
-            Self.log.notice("stopped typing live: \(reason, privacy: .public)")
-            return
+        var text = text
+        while true {
+            let edit = LiveEdit.edit(from: placed.typed, to: text.isEmpty ? "" : placed.space + text)
+            guard !edit.isEmpty else { return }
+            switch await refusal(placed, checkingCaret: false) {
+            case nil:
+                guard live else { return }
+                await apply(edit)
+                return
+            case .refused(let reason):
+                live = false
+                Self.log.notice("stopped typing live: \(reason, privacy: .public)")
+                return
+            case .noAnswer:
+                // A slow app (T3 times out a read now and then): keep typing once it answers.
+                try? await Task.sleep(for: Self.retryDelay)
+                guard live else { return }
+                if let newer = wanted {
+                    wanted = nil
+                    text = newer
+                }
+            }
         }
-        guard live else { return }
-        await apply(edit)
     }
 
     private func reconcile(to text: String) async -> Ending {
         guard let placed, !placed.typed.isEmpty else { return .nothingTyped }
-        if let reason = await refusal(placed, checkingCaret: true) {
+        if let reason = await refusalAfterRetries(placed) {
             Self.log.notice("left the live words as they are: \(reason, privacy: .public)")
             return .leftAsIs(reason)
         }
@@ -151,10 +165,30 @@ final class LiveTyper {
         return self.placed?.typed == target ? .written : .leftAsIs("secure input came on")
     }
 
+    private enum Refusal {
+        /// The app didn't answer the focus read in time; it may on the next try.
+        case noAnswer
+        case refused(String)
+    }
+
+    private static let retryDelay: Duration = .milliseconds(250)
+
+    /// `refusal` with the caret checked, asking again a few times while the app doesn't answer.
+    private func refusalAfterRetries(_ placed: Placed) async -> String? {
+        for _ in 0..<4 {
+            switch await refusal(placed, checkingCaret: true) {
+            case nil: return nil
+            case .refused(let reason): return reason
+            case .noAnswer: try? await Task.sleep(for: Self.retryDelay)
+            }
+        }
+        return "the app didn't answer which field has focus"
+    }
+
     /// Why the field may not be written now, nil if it may: the field of the first write must
     /// still have focus in the frontmost app, with secure input off, and with `checkingCaret`,
     /// where the field says, the caret right after what Murmur typed.
-    private func refusal(_ placed: Placed, checkingCaret: Bool) async -> String? {
+    private func refusal(_ placed: Placed, checkingCaret: Bool) async -> Refusal? {
         let (field, pid, typed) = (placed.field, placed.pid, placed.typed)
         var (now, follows) = await Task.detached {
             (TextInserter.recheck(field, pid: pid), checkingCaret ? TextInserter.caretFollows(typed, in: field) : nil)
@@ -164,12 +198,17 @@ final class LiveTyper {
             try? await Task.sleep(for: .milliseconds(120))
             follows = await Task.detached { TextInserter.caretFollows(typed, in: field) }.value
         }
-        if IsSecureEventInputEnabled() { return "secure input is on" }
-        if NSWorkspace.shared.frontmostApplication?.processIdentifier != pid { return "another app is in front" }
-        if !WriteSafety.mayKeepTyping(into: field, now: now) {
-            return "focus moved or the field didn't answer (\(TextInserter.describe(now)), same element: \(now.element == field))"
+        if IsSecureEventInputEnabled() { return .refused("secure input is on") }
+        if NSWorkspace.shared.frontmostApplication?.processIdentifier != pid { return .refused("another app is in front") }
+        switch now {
+        case .noElement(.cannotComplete): return .noAnswer
+        case .element(let element, .failed(.cannotComplete)) where element == field: return .noAnswer
+        default: break
         }
-        if follows == false { return "the text before the caret is not what Murmur typed" }
+        if !WriteSafety.mayKeepTyping(into: field, now: now) {
+            return .refused("focus moved (\(TextInserter.describe(now)), same element: \(now.element == field))")
+        }
+        if follows == false { return .refused("the text before the caret is not what Murmur typed") }
         return nil
     }
 
