@@ -550,3 +550,196 @@ private let vocabulary = Vocabulary(text: """
         #expect(top.below && top.frame == CGRect(x: 1480, y: 1012, width: 320, height: 84))
     }
 }
+
+@Suite struct TextTailTests {
+    private func caret(_ location: Int) -> CFRange { CFRange(location: location, length: 0) }
+
+    @Test func caretAtTheEndAllowsOnlyTrailingSpaceOrLineBreaks() {
+        #expect(TextTail.isAtEnd(value: "", selection: caret(0)))
+        #expect(TextTail.isAtEnd(value: "\n", selection: caret(0))) // T3 Code's empty composer
+        #expect(TextTail.isAtEnd(value: "abc", selection: caret(3)))
+        #expect(TextTail.isAtEnd(value: "abc\n", selection: caret(3)))
+        #expect(TextTail.isAtEnd(value: "abc\n", selection: caret(4)))
+        #expect(TextTail.isAtEnd(value: "abc \n", selection: caret(4)))
+        #expect(!TextTail.isAtEnd(value: "abc", selection: caret(2)))
+        #expect(!TextTail.isAtEnd(value: "a", selection: caret(0)))
+        #expect(!TextTail.isAtEnd(value: "abc", selection: CFRange(location: 1, length: 2)))
+    }
+
+    @Test func offsetsOutsideTheValueOrInsideACharacterFail() {
+        #expect(!TextTail.isAtEnd(value: "abc", selection: caret(4)))
+        #expect(!TextTail.isAtEnd(value: "abc", selection: caret(-1)))
+        #expect(!TextTail.isAtLineStart(value: "abc", location: 9))
+        #expect(!TextTail.needsLeadingSpace(value: "abc", location: 9))
+        // Offsets count UTF-16 units: the emoji is two.
+        #expect(TextTail.isAtEnd(value: "hi 😀", selection: caret(5)))
+        #expect(!TextTail.isAtEnd(value: "hi 😀", selection: caret(4)))
+    }
+
+    @Test func blankMeansOnlySpacesAndLineBreaks() {
+        #expect(TextTail.isBlank(value: ""))
+        #expect(TextTail.isBlank(value: "\n"))
+        #expect(TextTail.isBlank(value: " \r\n\t"))
+        #expect(!TextTail.isBlank(value: "abc"))
+        #expect(!TextTail.isBlank(value: "abc\n"))
+    }
+
+    @Test func aLineStartIsABlankValueOrAfterALineBreak() {
+        #expect(TextTail.isAtLineStart(value: "", location: 0))
+        #expect(TextTail.isAtLineStart(value: "\n", location: 0))
+        #expect(TextTail.isAtLineStart(value: "  ", location: 2))
+        #expect(TextTail.isAtLineStart(value: "abc\n", location: 4))
+        #expect(TextTail.isAtLineStart(value: "abc\r", location: 4))
+        #expect(!TextTail.isAtLineStart(value: "abc", location: 3))
+        #expect(!TextTail.isAtLineStart(value: "abc ", location: 4))
+    }
+
+    @Test func theWordsGetASpaceAfterAWordButNotAfterASpaceOrOpening() {
+        #expect(TextTail.needsLeadingSpace(value: "abc", location: 3))
+        #expect(TextTail.needsLeadingSpace(value: "done.", location: 5))
+        #expect(TextTail.needsLeadingSpace(value: "hi 😀", location: 5))
+        #expect(!TextTail.needsLeadingSpace(value: "", location: 0))
+        #expect(!TextTail.needsLeadingSpace(value: "abc ", location: 4))
+        #expect(!TextTail.needsLeadingSpace(value: "abc\n", location: 4))
+        #expect(!TextTail.needsLeadingSpace(value: "see (", location: 5))
+        #expect(!TextTail.needsLeadingSpace(value: "src/", location: 4))
+    }
+}
+
+@Suite struct InBoxLayoutTests {
+    /// The probe's T3 Code rects are Accessibility coordinates on a 1169 pt tall screen.
+    private func ax(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat) -> CGRect {
+        CaretPanelLayout.appKitRect(fromAccessibility: CGRect(x: x, y: y, width: width, height: height),
+                                    primaryScreenHeight: 1169)
+    }
+    /// A fixed-advance font: 8 pt per character.
+    private let measure: (String) -> CGFloat = { CGFloat($0.count) * 8 }
+
+    private func layout(_ caption: String, _ line: CaretLine, _ area: CGRect, leadingSpace: Bool = false) -> InBoxLayout {
+        InBoxLayout(caption: caption, caret: line.caret, lineHeight: line.lineHeight, textArea: area,
+                    leadingSpace: leadingSpace, measure: measure)
+    }
+
+    @Test func aThinRectIsTheCaret() throws {
+        let line = try #require(CaretLine(caretBounds: ax(954, 1072, 0, 18), atLineStart: false))
+        #expect(line.caret == CGRect(x: 954, y: 79, width: 0, height: 18))
+        #expect(line.lineHeight == 18 * 1.4)
+        #expect(CaretLine(caretBounds: CGRect(x: 10, y: 10, width: 2, height: 16), atLineStart: false)?.caret.minX == 10)
+        #expect(CaretLine(caretBounds: CGRect(x: 0, y: 1169, width: 0, height: 0), atLineStart: true) == nil)
+    }
+
+    @Test func aLineBoxIsTheCaretOnlyAtALineStart() throws {
+        // T3 Code's empty composer answers with the whole line.
+        let line = try #require(CaretLine(caretBounds: ax(657, 1043, 770, 25), atLineStart: true))
+        #expect(line.caret == CGRect(x: 657, y: 101, width: 0, height: 25))
+        #expect(line.lineHeight == 25)
+        #expect(CaretLine(caretBounds: ax(657, 1043, 770, 25), atLineStart: false) == nil)
+    }
+
+    @Test func theCharacterBeforeTheCaretPutsItAtItsRightEdge() throws {
+        let line = try #require(CaretLine(characterBefore: CGRect(x: 100, y: 50, width: 7, height: 16)))
+        #expect(line.caret == CGRect(x: 107, y: 50, width: 0, height: 16))
+        #expect(CaretLine(characterBefore: CGRect(x: 100, y: 50, width: 7, height: 0)) == nil)
+    }
+
+    @Test func theReportedFontSizeWinsUnlessTheCaretSaysOtherwise() throws {
+        let caret = try #require(CaretLine(caretBounds: ax(954, 1072, 0, 18), atLineStart: false))
+        #expect(caret.fontSize(reported: 14) == 14)
+        // Zoomed: the field reports 14 but its caret is twice as tall.
+        let zoomed = try #require(CaretLine(caretBounds: CGRect(x: 0, y: 0, width: 0, height: 36), atLineStart: false))
+        #expect(zoomed.fontSize(reported: 14) == 36 / 1.3)
+        // Nothing reported: the estimate, kept to 11-20 pt.
+        let empty = try #require(CaretLine(caretBounds: ax(657, 1043, 770, 25), atLineStart: true))
+        #expect(empty.fontSize(reported: nil) == 25 / 1.8)
+        #expect(zoomed.fontSize(reported: nil) == 20)
+        #expect(CaretLine(caretBounds: CGRect(x: 0, y: 0, width: 0, height: 8), atLineStart: false)?
+            .fontSize(reported: nil) == 11)
+    }
+
+    @Test func aZeroWidthCaretOnTheEdgeIsEnclosed() {
+        let area = CGRect(x: 657, y: 101, width: 770, height: 25)
+        #expect(area.encloses(CGRect(x: 657, y: 101, width: 0, height: 25)))
+        #expect(area.encloses(CGRect(x: 1427, y: 105, width: 0, height: 18)))
+        #expect(!area.encloses(CGRect(x: 656, y: 105, width: 0, height: 18)))
+        #expect(!area.encloses(CGRect(x: 700, y: 100, width: 0, height: 18)))
+    }
+
+    @Test func theEmptyT3ComposerShowsOneLineFromItsLeftEdge() throws {
+        let line = try #require(CaretLine(caretBounds: ax(657, 1043, 770, 25), atLineStart: true))
+        let area = ax(657, 1043, 770, 25)
+        #expect(InBoxLayout.lineCount(caret: line.caret, lineHeight: line.lineHeight, textArea: area) == 1)
+        let result = layout("hello world", line, area)
+        #expect(result.frame == area)
+        #expect(result.lines == [.init(text: "hello world", rect: CGRect(x: 0, y: 0, width: 770, height: 25))])
+    }
+
+    @Test func withTextTheWordsStartAtTheCaretOnTheLastLine() throws {
+        let line = try #require(CaretLine(caretBounds: ax(954, 1072, 0, 18), atLineStart: false))
+        let area = ax(657, 1019, 770, 75)
+        #expect(InBoxLayout.lineCount(caret: line.caret, lineHeight: line.lineHeight, textArea: area) == 1)
+        #expect(InBoxLayout.hasRoom(caret: line.caret, lineHeight: line.lineHeight, textArea: area, fontSize: 14))
+        let result = layout("hello world", line, area)
+        // The caret's line is centred 13 pt above the area's bottom (AppKit y 88 in 75...150).
+        #expect(result.lines == [.init(text: "hello world", rect: CGRect(x: 297, y: 13 - line.lineHeight / 2,
+                                                                         width: 473, height: line.lineHeight))])
+    }
+
+    @Test func aLeadingSpaceIndentsTheWordsUnlessTheyStartWithPunctuation() throws {
+        let line = try #require(CaretLine(caretBounds: ax(954, 1072, 0, 18), atLineStart: false))
+        let area = ax(657, 1019, 770, 75)
+        #expect(layout("hello", line, area, leadingSpace: true).lines.first?.rect.minX == 305) // 297 + one space
+        #expect(layout(", hello", line, area, leadingSpace: true).lines.first?.rect.minX == 297)
+    }
+
+    @Test func overflowDropsWholeLeadingWords() {
+        let area = ax(657, 1043, 770, 25)
+        let line = CaretLine(caretBounds: area, atLineStart: true)!
+        let words = (1...30).map { String(format: "word%02d", $0) }
+        // "…" + 13 six-letter words + 12 spaces = 91 characters = 728 pt; 14 would be 784 pt.
+        let result = layout(words.joined(separator: " "), line, area)
+        #expect(result.lines.map(\.text) == ["…" + words[17...].joined(separator: " ")])
+    }
+
+    @Test func aWordLongerThanTheLineKeepsItsEnd() {
+        let area = CGRect(x: 0, y: 0, width: 100, height: 20)
+        let line = CaretLine(caretBounds: area, atLineStart: true)!
+        let result = layout("see https://example.com/a/long/path", line, area)
+        // 12 characters fit in 100 pt: "…" and the last 11.
+        #expect(result.lines.map(\.text) == ["…a/long/path"])
+    }
+
+    @Test func shortAndPunctuationOnlyCaptions() {
+        let area = CGRect(x: 0, y: 0, width: 100, height: 20)
+        let line = CaretLine(caretBounds: area, atLineStart: true)!
+        #expect(layout("?", line, area).lines.map(\.text) == ["?"])
+        #expect(layout("Hello", line, area).lines.map(\.text) == ["Hello"])
+        #expect(layout("  ", line, area).lines.isEmpty)
+        #expect(layout("", line, area).lines.isEmpty)
+    }
+
+    @Test func wordsWrapOntoWholeLinesBelowTheCaret() {
+        // A three-line area with the caret near the end of its top line.
+        let area = CGRect(x: 0, y: 0, width: 200, height: 66)
+        let line = CaretLine(caretBounds: CGRect(x: 180, y: 46, width: 1, height: 16), atLineStart: false)!
+        let lh = line.lineHeight // 22.4: two whole lines fit below the top one
+        #expect(InBoxLayout.lineCount(caret: line.caret, lineHeight: lh, textArea: area) == 3)
+        // 2.5 em left on the top line, but lines below: there is room.
+        #expect(InBoxLayout.hasRoom(caret: line.caret, lineHeight: lh, textArea: area, fontSize: 8))
+        // "one" doesn't fit in the 20 pt after the caret, so both words go on the next line.
+        let result = layout("one two", line, area)
+        #expect(result.lines == [.init(text: "one two", rect: CGRect(x: 0, y: 54 - lh - lh / 2, width: 200, height: lh))])
+    }
+
+    @Test func noRoomNearTheRightEdgeOfTheLastLine() {
+        let area = ax(657, 1019, 770, 75)
+        let caret = ax(1400, 1072, 0, 18)
+        #expect(!InBoxLayout.hasRoom(caret: caret, lineHeight: 25, textArea: area, fontSize: 14))
+        #expect(InBoxLayout.hasRoom(caret: ax(1371, 1072, 0, 18), lineHeight: 25, textArea: area, fontSize: 14))
+    }
+
+    @Test func pendingOnlyCaptionsStartAtTheCaret() {
+        #expect(InBoxLayout.caption(settled: "", pending: " hello") == "hello")
+        #expect(InBoxLayout.caption(settled: "Hello", pending: "world") == "Hello world")
+        #expect(InBoxLayout.caption(settled: "Hello ", pending: " world") == "Hello world")
+    }
+}
