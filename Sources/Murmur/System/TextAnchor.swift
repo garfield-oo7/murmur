@@ -237,7 +237,7 @@ nonisolated enum TextAnchor: Equatable, Sendable {
            let rect = try bounds("c", kAXBoundsForRangeParameterizedAttribute, arg) {
             (line, via) = (CaretLine(characterBefore: rect), "c")
         }
-        guard let line else { return rejected("no caret\(atLineStart ? " at a line start" : "")") }
+        guard var line else { return rejected("no caret\(atLineStart ? " at a line start" : "")") }
         facts.append("caret via \(via) \(describe(line.caret)), line \(format(line.lineHeight))")
 
         // The text area: the field's only child (the box inside its padding), else the field
@@ -268,6 +268,15 @@ nonisolated enum TextAnchor: Equatable, Sendable {
         // and search fields keep one line.
         let multiLine = role == kAXTextAreaRole || role == "AXWebArea"
         facts.append(multiLine ? "multi-line" : "single-line")
+        // A blank field may report its whole box for the caret (T3 Code at times): typing starts
+        // on the first line of its text area.
+        if blank, !textArea.isNull, !textArea.encloses(line.caret),
+           let first = CaretLine(caretBounds: CGRect(x: textArea.minX, y: textArea.maxY - min(textArea.height, line.lineHeight),
+                                                     width: textArea.width, height: min(textArea.height, line.lineHeight)),
+                                 atLineStart: true) {
+            line = first
+            facts.append("caret on the first line \(describe(line.caret)), line \(format(line.lineHeight))")
+        }
         guard !textArea.isNull, textArea.encloses(line.caret) else { return rejected("caret outside the text area") }
 
         // Font size and colour: of the character before the caret, or of the lone line break
