@@ -159,11 +159,21 @@ public enum WriteSafety {
             }
             if case .noElement(let error) = now { last = .noElement(error) }
             switch decide(last, answers: answers) {
-            case .write: return .write(app: app, element: focus.element, text: text)
+            case .write:
+                // With no field to name, a field last known as a password field may still have focus.
+                if focus.element == nil, newestIsSecure(for: answers) { return .refuse(.passwordField, reads: last) }
+                return .write(app: app, element: focus.element, text: text)
             case .refuse(let refusal): return .refuse(refusal, reads: last)
             }
         }
         return .refuse(.unconfirmedField, reads: last)
+    }
+
+    /// Whether any field's newest answer says it is a password field.
+    private static func newestIsSecure<Element: Equatable>(for answers: [Answer<Element>]) -> Bool {
+        answers.indices.contains { index in
+            answers[index].secure && !answers[(index + 1)...].contains { $0.element == answers[index].element }
+        }
     }
 
     /// Whether typing may go on with the next chunk: the field checked before the first

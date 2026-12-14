@@ -1099,6 +1099,28 @@ private let vocabulary = Vocabulary(text: """
         #expect(refusal(await run.check()) == .passwordField)
     }
 
+    /// Focus moves to a password field the hold confirms, then focus reads keep failing: with no
+    /// field to name, the newest answer about that field still refuses.
+    @Test func aPasswordFieldThatTookFocusIsRefusedWhenFocusStopsAnswering() async {
+        var run = Run(focused: .element(field))
+        run.onRead = { run, read in
+            if read == .focus(2) { run.focused = .element(password); run.hold(password, secure: true) }
+            if read == .focus(3) { run.focused = .noElement(.failure) }
+        }
+        #expect(refusal(await run.check()) == .passwordField)
+        #expect(run.moves == 1)
+    }
+
+    /// The same, but the hold then finds that field is not a password field after all: it writes.
+    @Test func aNewerNotSecureAnswerLetsAFieldlessWriteGoAhead() async {
+        var run = Run(focused: .element(field))
+        run.onRead = { run, read in
+            if read == .focus(2) { run.focused = .element(password); run.hold(password, secure: true) }
+            if read == .focus(3) { run.focused = .noElement(.failure); run.hold(password, secure: false) }
+        }
+        #expect(written(await run.check())?.field == nil)
+    }
+
     @Test func focusThatMovesDuringTheLastSubroleReadIsNotWritten() async {
         // The field's last subrole read answers not secure, but focus moves to a password field meanwhile.
         var run = Run(focused: .element(field), subroles: ["password": [.secure]])
