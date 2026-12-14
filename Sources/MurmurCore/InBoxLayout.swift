@@ -57,7 +57,8 @@ extension CGRect {
 }
 
 /// Where the live words go when drawn inside the text field itself: from the caret to the
-/// end of its line, then on whole lines below it, in AppKit screen coordinates.
+/// end of its line, then on whole lines below it, in AppKit screen coordinates. An empty
+/// multi-line field grows upward instead, as the field itself does.
 public struct InBoxLayout: Equatable, Sendable {
     public struct Line: Equatable, Sendable {
         public var text: String
@@ -66,31 +67,54 @@ public struct InBoxLayout: Equatable, Sendable {
         public var rect: CGRect
     }
 
-    /// The window to draw in: the field's text area.
+    /// The window to draw in: the field's text area, taller when the words grow above it.
     public var frame: CGRect
     public var lines: [Line]
+    /// What an empty field's backdrop covers, relative to `frame`: the caret's line, plus the
+    /// lines grown above it and a little padding.
+    public var backdrop: CGRect
+    /// Rounds the backdrop's top corners once it has grown, so it reads as the field getting taller.
+    public var topCornerRadius: CGFloat
+
+    /// The most lines an empty field grows to.
+    public static let maxGrownLines = 8
 
     /// Lays out `caption` from the caret on. When it doesn't fit, whole leading words are
     /// dropped behind a "…", and a single word too long for any line keeps only its end.
     /// Lines never scroll, so nothing can move up onto the caret line over the field's text.
+    /// An empty (`hasBackdrop`) multi-line field instead grows: once its own lines are full,
+    /// earlier lines stack above the caret's line, up to 8 lines and `ceiling`.
     /// `measure` gives a string's drawn width.
     public init(caption: String, caret: CGRect, lineHeight: CGFloat, textArea: CGRect, leadingSpace: Bool,
-                measure: (String) -> CGFloat) {
-        frame = textArea
+                multiLine: Bool, hasBackdrop: Bool, ceiling: CGFloat, measure: (String) -> CGFloat) {
         let words = caption.split(whereSeparator: \.isWhitespace).map(String.init)
         // Same rule as the paste: no space before punctuation.
         let spaced = leadingSpace && words.first?.unicodeScalars.first
             .map { !CharacterSet.punctuationCharacters.contains($0) } == true
         let indent = caret.minX - textArea.minX + (spaced ? measure(" ") : 0)
         let count = Self.lineCount(caret: caret, lineHeight: lineHeight, textArea: textArea)
-        let widths = [textArea.width - indent] + Array(repeating: textArea.width, count: count - 1)
+        let lineBottom = caret.midY - lineHeight / 2
+        let padding = lineHeight / 4
+        let above = multiLine && hasBackdrop && lineHeight > 0
+            ? Int(max(0, min(CGFloat(Self.maxGrownLines - count),
+                             ((ceiling - padding - lineBottom - lineHeight) / lineHeight).rounded(.down))))
+            : 0
+        let widths = [textArea.width - indent] + Array(repeating: textArea.width, count: count + above - 1)
         let wrapped = Self.fit(words, widths: widths, measure: measure)
+        // Lines past the field's own move everything up, so the last line stays on the caret's.
+        let shift = max(0, wrapped.count - count)
         lines = wrapped.enumerated().compactMap { index, text in
             guard !text.isEmpty else { return nil }
-            let midY = caret.midY - CGFloat(index) * lineHeight - textArea.minY
+            let midY = caret.midY - CGFloat(index - shift) * lineHeight - textArea.minY
             return Line(text: text, rect: CGRect(x: index == 0 ? indent : 0, y: midY - lineHeight / 2,
                                                  width: widths[index], height: lineHeight))
         }
+        let grownPadding = shift > 0 ? padding : 0
+        backdrop = CGRect(x: 0, y: lineBottom - textArea.minY, width: textArea.width,
+                          height: CGFloat(1 + shift) * lineHeight + grownPadding)
+        topCornerRadius = grownPadding
+        frame = textArea
+        frame.size.height = max(textArea.height, backdrop.maxY)
     }
 
     /// The settled and pending words as one caption, spaced as the pill's caption spaces them.

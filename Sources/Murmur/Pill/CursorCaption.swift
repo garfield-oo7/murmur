@@ -92,8 +92,11 @@ final class CursorCaption {
                           size: box.fontSize) ?? .systemFont(ofSize: box.fontSize)
         let color = (box.textColor.flatMap(NSColor.init(cgColor:)) ?? .labelColor).withAlphaComponent(0.45)
         let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
+        // An empty field grows no higher than the top of its screen.
+        let ceiling = NSScreen.screens.first { $0.frame.intersects(box.textArea) }?.visibleFrame.maxY ?? box.textArea.maxY
         let layout = InBoxLayout(caption: text, caret: box.caret, lineHeight: box.lineHeight, textArea: box.textArea,
-                                 leadingSpace: box.leadingSpace) {
+                                 leadingSpace: box.leadingSpace, multiLine: box.multiLine,
+                                 hasBackdrop: box.backdrop != nil, ceiling: ceiling) {
             NSAttributedString(string: $0, attributes: attributes).size().width
         }
         let panel = preparedPanel(frame: layout.frame)
@@ -101,11 +104,7 @@ final class CursorCaption {
         boxView = view
         view.lines = layout.lines
         view.attributes = attributes
-        // The whole caret line, so no part of the placeholder shows past the words.
-        view.backdrop = box.backdrop.map {
-            (CGRect(x: 0, y: box.caret.midY - box.lineHeight / 2 - layout.frame.minY, width: layout.frame.width,
-                    height: box.lineHeight), $0)
-        }
+        view.backdrop = box.backdrop.map { (layout.backdrop, layout.topCornerRadius, $0) }
         view.needsDisplay = true
         if panel.contentView !== view { panel.contentView = view }
         panel.orderFrontRegardless()
@@ -184,12 +183,15 @@ final class CursorCaption {
 private final class BoxTextView: NSView {
     var lines: [InBoxLayout.Line] = []
     var attributes: [NSAttributedString.Key: Any] = [:]
-    var backdrop: (rect: CGRect, color: CGColor)?
+    var backdrop: (rect: CGRect, topCornerRadius: CGFloat, color: CGColor)?
 
     override func draw(_ dirtyRect: NSRect) {
         if let backdrop {
             NSColor(cgColor: backdrop.color)?.setFill()
-            backdrop.rect.fill()
+            let (rect, radius) = (backdrop.rect, backdrop.topCornerRadius)
+            NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
+            // Square bottom corners: the bottom is the field's own line.
+            CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: min(radius, rect.height)).fill()
         }
         for line in lines {
             let string = NSAttributedString(string: line.text, attributes: attributes)

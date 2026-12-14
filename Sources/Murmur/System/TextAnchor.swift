@@ -129,8 +129,8 @@ nonisolated enum TextAnchor: Equatable, Sendable {
         let box: BoxAnchor?
         var timedOut = false
         do {
-            box = try self.box(of: element, pid: pid, field: field, primaryScreenHeight: primaryScreenHeight,
-                               readAt: started, facts: &facts)
+            box = try self.box(of: element, role: role as? String, pid: pid, field: field,
+                               primaryScreenHeight: primaryScreenHeight, readAt: started, facts: &facts)
         } catch {
             facts.insert("timed out", at: 0)
             box = nil
@@ -170,8 +170,9 @@ nonisolated enum TextAnchor: Equatable, Sendable {
     /// Whether the words can be drawn inside `field` (AppKit coordinates), and where. Nil
     /// for a field that fails a check; throws `NoAnswer` when a read times out. `facts` gets
     /// what the reads found, for the log: counts, geometry and colours, never the text.
-    private static func box(of element: AXUIElement, pid: pid_t, field: CGRect, primaryScreenHeight: CGFloat,
-                            readAt: ContinuousClock.Instant, facts: inout [String]) throws -> BoxAnchor? {
+    private static func box(of element: AXUIElement, role: String?, pid: pid_t, field: CGRect,
+                            primaryScreenHeight: CGFloat, readAt: ContinuousClock.Instant,
+                            facts: inout [String]) throws -> BoxAnchor? {
         func appKit(_ rect: CGRect) -> CGRect {
             CaretPanelLayout.appKitRect(fromAccessibility: rect, primaryScreenHeight: primaryScreenHeight)
         }
@@ -256,6 +257,10 @@ nonisolated enum TextAnchor: Equatable, Sendable {
             textArea = textArea.intersection(appKit(frame))
         }
         facts.append("area \(describe(textArea))")
+        // Only a text area wraps for sure: text fields, combo boxes and search fields keep one
+        // line, and an editable web page can be either.
+        let multiLine = role == kAXTextAreaRole
+        facts.append(multiLine ? "multi-line" : "single-line")
         guard !textArea.isNull, textArea.encloses(line.caret) else { return rejected("caret outside the text area") }
 
         // Font size and colour: of the character before the caret, or of the lone line break
@@ -306,7 +311,7 @@ nonisolated enum TextAnchor: Equatable, Sendable {
         facts.insert("yes", at: 0)
         return BoxAnchor(caret: line.caret, lineHeight: line.lineHeight, textArea: textArea, fontSize: fontSize,
                          textColor: textColor, leadingSpace: TextTail.needsLeadingSpace(value: text, location: location),
-                         backdrop: backdrop, readAt: readAt)
+                         backdrop: backdrop, multiLine: multiLine, readAt: readAt)
     }
 
     /// The colour behind an empty field's placeholder, by bundle ID and the field's text
@@ -454,6 +459,8 @@ nonisolated struct BoxAnchor: Equatable, Sendable {
     var leadingSpace: Bool
     /// The colour to cover an empty field's placeholder with, in an app whose colours are known.
     var backdrop: CGColor?
+    /// The field wraps onto more lines (a text area), so an empty one grows as the words come.
+    var multiLine: Bool
     /// When the read that found this started; the box hides once that is too long ago.
     var readAt: ContinuousClock.Instant
 }

@@ -616,9 +616,11 @@ private let vocabulary = Vocabulary(text: """
     /// A fixed-advance font: 8 pt per character.
     private let measure: (String) -> CGFloat = { CGFloat($0.count) * 8 }
 
-    private func layout(_ caption: String, _ line: CaretLine, _ area: CGRect, leadingSpace: Bool = false) -> InBoxLayout {
+    private func layout(_ caption: String, _ line: CaretLine, _ area: CGRect, leadingSpace: Bool = false,
+                        multiLine: Bool = false, hasBackdrop: Bool = false, ceiling: CGFloat = 1130) -> InBoxLayout {
         InBoxLayout(caption: caption, caret: line.caret, lineHeight: line.lineHeight, textArea: area,
-                    leadingSpace: leadingSpace, measure: measure)
+                    leadingSpace: leadingSpace, multiLine: multiLine, hasBackdrop: hasBackdrop, ceiling: ceiling,
+                    measure: measure)
     }
 
     @Test func aThinRectIsTheCaret() throws {
@@ -736,6 +738,56 @@ private let vocabulary = Vocabulary(text: """
         let caret = ax(1400, 1072, 0, 18)
         #expect(!InBoxLayout.hasRoom(caret: caret, lineHeight: 25, textArea: area, fontSize: 14))
         #expect(InBoxLayout.hasRoom(caret: ax(1371, 1072, 0, 18), lineHeight: 25, textArea: area, fontSize: 14))
+    }
+
+    /// T3 Code's empty composer: one 25 pt line at AppKit y 101, 96 characters wide.
+    private let emptyT3 = CGRect(x: 657, y: 101, width: 770, height: 25)
+    /// Six-letter words: 13 to a line.
+    private func words(_ count: Int) -> [String] { (1...count).map { String(format: "w%05d", $0) } }
+
+    @Test func anEmptyMultiLineFieldGrowsUpwardLineByLine() throws {
+        let line = try #require(CaretLine(caretBounds: emptyT3, atLineStart: true))
+        let one = layout("hello world", line, emptyT3, multiLine: true, hasBackdrop: true)
+        #expect(one.frame == emptyT3)
+        #expect(one.lines == [.init(text: "hello world", rect: CGRect(x: 0, y: 0, width: 770, height: 25))])
+        #expect(one.backdrop == CGRect(x: 0, y: 0, width: 770, height: 25) && one.topCornerRadius == 0)
+
+        let list = words(30)
+        let three = layout(list.joined(separator: " "), line, emptyT3, multiLine: true, hasBackdrop: true)
+        // Read top to bottom; the last line stays on the caret's line.
+        #expect(three.lines.map(\.text) == [list[0..<13], list[13..<26], list[26...]].map { $0.joined(separator: " ") })
+        #expect(three.lines.map(\.rect.minY) == [50, 25, 0])
+        // The window and the backdrop grow to the top line plus a quarter line, with rounded top corners.
+        #expect(three.frame == CGRect(x: 657, y: 101, width: 770, height: 81.25))
+        #expect(three.backdrop == CGRect(x: 0, y: 0, width: 770, height: 81.25) && three.topCornerRadius == 6.25)
+    }
+
+    @Test func growingStopsAtEightLinesOrTheScreenTopThenDropsLeadingWords() throws {
+        let line = try #require(CaretLine(caretBounds: emptyT3, atLineStart: true))
+        let list = words(150)
+        let tall = layout(list.joined(separator: " "), line, emptyT3, multiLine: true, hasBackdrop: true)
+        #expect(tall.lines.count == InBoxLayout.maxGrownLines)
+        #expect(tall.lines.first?.text.hasPrefix("…") == true && tall.lines.last?.text.hasSuffix(list[149]) == true)
+        #expect(tall.frame.height == 8 * 25 + 6.25)
+        // Room for the caret's line and two more under the ceiling, padding included.
+        let low = layout(list.joined(separator: " "), line, emptyT3, multiLine: true, hasBackdrop: true,
+                         ceiling: 101 + 75 + 6.25)
+        #expect(low.lines.count == 3 && low.lines.first?.text.hasPrefix("…") == true)
+        #expect(low.frame.maxY == 101 + 75 + 6.25)
+    }
+
+    @Test func aSingleLineFieldOrAFieldWithTextNeverGrows() throws {
+        let line = try #require(CaretLine(caretBounds: emptyT3, atLineStart: true))
+        let long = words(30).joined(separator: " ")
+        let single = layout(long, line, emptyT3, multiLine: false, hasBackdrop: true)
+        #expect(single.frame == emptyT3 && single.lines.count == 1 && single.lines[0].text.hasPrefix("…"))
+        #expect(single.backdrop == CGRect(x: 0, y: 0, width: 770, height: 25) && single.topCornerRadius == 0)
+        // Text in the field means no backdrop: the words stay on the lines from the caret down.
+        let caret = try #require(CaretLine(caretBounds: ax(954, 1072, 0, 18), atLineStart: false))
+        let area = ax(657, 1019, 770, 75)
+        let withText = layout(long, caret, area, multiLine: true, hasBackdrop: false)
+        #expect(withText == layout(long, caret, area))
+        #expect(withText.frame == area && withText.lines.count == 1 && withText.lines[0].text.hasPrefix("…"))
     }
 
     @Test func pendingOnlyCaptionsStartAtTheCaret() {
