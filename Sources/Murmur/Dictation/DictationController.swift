@@ -301,7 +301,7 @@ final class DictationController {
         let landed = TextInserter.focusedTextForTesting()
         let typed = LiveEdit.typeable(text)
         let matched = landed.map { $0.hasSuffix(typed) && $0.components(separatedBy: typed).count == 2 } ?? false
-        Self.log.notice("focused text after insert (matched: \(matched ? "yes" : "no"), privacy: .public): \(landed ?? "(unreadable)", privacy: .public)")
+        Self.log.notice("focused text after insert (matched: \(matched ? "yes" : "no", privacy: .public)): \(landed ?? "(unreadable)", privacy: .public)")
     }
 
     private func record(_ session: DictationSession, app: NSRunningApplication?, held: Duration,
