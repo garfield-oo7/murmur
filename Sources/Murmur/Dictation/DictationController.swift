@@ -3,6 +3,7 @@ import AppKit
 import AVFoundation
 import Carbon.HIToolbox
 import os
+import SwiftUI
 
 /// Hold-to-talk state machine: idle → starting → listening → finalizing → idle.
 /// Esc while holding, or a very short tap, cancels.
@@ -335,8 +336,10 @@ final class DictationController {
     private func showLiveText() {
         guard !liveTextEnded else { return }
         let (settled, pending) = liveCaption
-        // Checked on every update: a password field may have taken focus since the last read.
-        let anchor = IsSecureEventInputEnabled() ? .secure : confirmed?.current ?? .unknown
+        // Checked on every update: a password field or another app may have taken focus since the last read.
+        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let anchor = IsSecureEventInputEnabled() ? .secure
+            : confirmed.flatMap { $0.pid == front ? $0.current : nil } ?? .unknown
         var inPill = false
         switch (placement, anchor) {
         case _ where recheckingAtKeyUp:
@@ -367,7 +370,8 @@ final class DictationController {
             // Right before the first write: no live words over the text going in.
             try await TextInserter.insert(text, holding: hotkeyModifiers, releasedAt: releasedAt, verdict: verdict) {
                 self.liveTextEnded = true
-                self.stopLiveText()
+                // No fade: the pill's caption is gone before the text lands.
+                withTransaction(\.disablesAnimations, true) { self.stopLiveText() }
             }
         } catch TextInserter.Failure.notTrusted {
             throw DictationError.accessibilityNotAllowed

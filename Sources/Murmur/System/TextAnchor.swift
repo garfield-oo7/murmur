@@ -88,7 +88,7 @@ nonisolated enum TextAnchor: Equatable, Sendable {
         }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.25)
-        if reads != .secureOnly { enhanceFirefox(app, pid: pid) }
+        if reads == .box { enhanceFirefox(app, pid: pid) }
         var focused: CFTypeRef?
         let focusedResult = AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &focused)
         guard focusedResult == .success, let focused, CFGetTypeID(focused) == AXUIElementGetTypeID() else {
@@ -328,7 +328,7 @@ nonisolated enum TextAnchor: Equatable, Sendable {
     }
 
     /// Firefox reports only its window as focused until an assistive app asks for its full
-    /// tree, once per process, and only when live text needs the field.
+    /// tree, once per process, and only when live text is drawn in the field.
     private static func enhanceFirefox(_ app: AXUIElement, pid: pid_t) {
         guard !enhanceChecked.withLock({ $0.contains(pid) }) else { return }
         guard NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "org.mozilla.firefox" else {
