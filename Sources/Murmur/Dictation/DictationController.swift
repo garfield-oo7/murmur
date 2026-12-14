@@ -264,13 +264,15 @@ final class DictationController {
     /// live text follows focus and hides in a password field.
     private func trackAnchor(of session: DictationSession) {
         anchorTask?.cancel()
-        let secureOnly = placement == .pill
+        // The box reads only log for now (to measure apps before the words are drawn in the
+        // box); the panel still shows where the other reads put it.
+        let reads: TextAnchor.Reads = placement == .pill ? .secureOnly : .box
         anchorTask = Task {
             while !Task.isCancelled {
                 let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
                 let height = NSScreen.screens.first?.frame.height ?? 0
                 let read = await Task.detached {
-                    pid.map { TextAnchor.resolve(pid: $0, primaryScreenHeight: height, secureOnly: secureOnly) }
+                    pid.map { TextAnchor.resolve(pid: $0, primaryScreenHeight: height, reads: reads) }
                         ?? TextAnchor.Read(anchor: .noField, element: nil)
                 }.value
                 guard !Task.isCancelled, self.session === session else { return }
@@ -280,8 +282,8 @@ final class DictationController {
                     self.showLiveText()
                     continue
                 }
-                if read.anchor != .unknown {
-                    self.confirmed = ConfirmedAnchor(pid: pid, element: read.element, anchor: read.anchor)
+                if read.panelAnchor != .unknown {
+                    self.confirmed = ConfirmedAnchor(pid: pid, element: read.element, anchor: read.panelAnchor)
                 } else if self.confirmed?.covers(pid: pid, element: read.element) != true {
                     // No answer, and not about the field already checked: it may be a password field.
                     self.confirmed = nil
@@ -306,7 +308,7 @@ final class DictationController {
         case (.pill, _), (.cursor, .noField):
             cursorCaption.hide()
             inPill = true
-        case (.cursor, .caret), (.cursor, .field):
+        case (.cursor, .caret), (.cursor, .field), (.cursor, .box):
             cursorCaption.show(settled: settled, pending: pending, at: anchor)
         }
         pill.liveText(settled: inPill ? settled : "", pending: inPill ? pending : "")

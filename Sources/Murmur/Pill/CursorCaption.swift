@@ -52,7 +52,7 @@ final class CursorCaption {
         case .field(let frame):
             caret = nil
             field = frame
-        case .secure, .noField, .unknown:
+        case .box, .secure, .noField, .unknown:
             return hide()
         }
         guard !settled.isEmpty || !pending.isEmpty,
