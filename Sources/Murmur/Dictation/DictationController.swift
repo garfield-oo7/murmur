@@ -368,7 +368,7 @@ final class DictationController {
     private func insert(_ text: String, releasedAt: ContinuousClock.Instant) async throws {
         do {
             // Right before the first write: no live words over the text going in.
-            try await TextInserter.insert(text, holding: hotkeyModifiers, releasedAt: releasedAt, verdict: verdict) {
+            try await TextInserter.insert(text, holding: hotkeyModifiers, releasedAt: releasedAt, verdict: { self.verdict }) {
                 self.liveTextEnded = true
                 // No fade: the pill's caption is gone before the text lands.
                 withTransaction(\.disablesAnimations, true) { self.stopLiveText() }

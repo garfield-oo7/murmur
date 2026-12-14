@@ -65,11 +65,11 @@ enum TextInserter {
     private static let log = Logger(subsystem: "io.github.garfield-oo7.Murmur", category: "insert")
 
     /// `hotkey`: the dictation shortcut's modifiers, which may still be down at release.
-    /// `releasedAt`: when the shortcut was released, for the log. `verdict`: the last answer
-    /// during the hold on whether the focused field is a password field. `willWrite` runs
-    /// right before the first write, after every check.
+    /// `releasedAt`: when the shortcut was released, for the log. `verdict`: the latest answer
+    /// from the hold on whether the focused field is a password field, asked after each read.
+    /// `willWrite` runs right before the first write, after every check.
     static func insert(_ text: String, holding hotkey: CGEventFlags, releasedAt: ContinuousClock.Instant,
-                       verdict: Verdict?, willWrite: () -> Void) async throws {
+                       verdict: () -> Verdict?, willWrite: () -> Void) async throws {
         guard AXIsProcessTrusted() else { throw Failure.notTrusted }
         // Secure Event Input (password fields, Terminal's Secure Keyboard Entry) drops
         // synthesized key events, so paste and typing would silently do nothing.
@@ -105,28 +105,29 @@ enum TextInserter {
 
     // MARK: Checks before writing
 
-    /// The field to write into, and the text with its leading space.
-    nonisolated private struct Target: @unchecked Sendable {
+    /// The app and field to write into, and the text with its leading space.
+    private struct Target {
+        let pid: pid_t?
         let field: Field?
         let text: String
     }
 
     /// Reads the focused field off the main actor and refuses a password field, or a field
     /// the app doesn't answer for that no read during the hold vouched for. Then adds the
-    /// leading space, unless `spaced`.
-    private static func checkedField(for text: String, verdict: Verdict?, spaced: Bool) async throws -> Target {
-        let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        let (reads, decision, target) = await Task.detached {
-            let reads = pid.map(focus) ?? .noElement(.noValue)
-            let decision = WriteSafety.decide(reads, verdict: verdict)
-            let field: Field? = if case .element(let field, _) = reads { field } else { nil }
-            // The space is read only for a field that may be written to.
-            let spaced = spaced || decision != .write ? text : withLeadingSpaceIfNeeded(text, in: field)
-            return (reads, decision, Target(field: field, text: spaced))
-        }.value
-        guard case .refuse(let refusal) = decision else { return target }
-        log.notice("not writing: \(String(describing: refusal), privacy: .public), \(describe(reads), privacy: .public)")
-        throw refusal == .passwordField ? Failure.passwordField : Failure.unconfirmedField
+    /// leading space, unless `spaced`, and checks the same field still has focus.
+    private static func checkedField(for text: String, verdict: () -> Verdict?, spaced: Bool) async throws -> Target {
+        let check = await WriteSafety.check(
+            frontmost: { NSWorkspace.shared.frontmostApplication?.processIdentifier },
+            focus: { pid in await Task.detached { pid.map(focus) ?? .noElement(.noValue) }.value },
+            spaced: { field in spaced ? text : await Task.detached { withLeadingSpaceIfNeeded(text, in: field) }.value },
+            verdict: verdict)
+        switch check {
+        case .write(let pid, let field, let text):
+            return Target(pid: pid, field: field, text: text)
+        case .refuse(let refusal, let reads):
+            log.notice("not writing: \(String(describing: refusal), privacy: .public), \(describe(reads), privacy: .public)")
+            throw refusal == .passwordField ? Failure.passwordField : Failure.unconfirmedField
+        }
     }
 
     /// The reads for the log, without the element.
@@ -178,7 +179,7 @@ enum TextInserter {
 
     /// Checks the field, then pastes through the clipboard and puts the user's clipboard
     /// back. Returns the text pasted.
-    private static func paste(_ text: String, verdict: Verdict?, spaced: Bool, willWrite: () -> Void) async throws -> String {
+    private static func paste(_ text: String, verdict: () -> Verdict?, spaced: Bool, willWrite: () -> Void) async throws -> String {
         await clipboardRestored()
         let pasteboard = NSPasteboard.general
         var retried = false
@@ -247,10 +248,10 @@ enum TextInserter {
     // MARK: Typing
 
     /// Checks the field, then types the text in chunks, checking before each later chunk
-    /// that the same field still has focus and secure input is off. Returns the text typed.
-    private static func type(_ text: String, verdict: Verdict?, willWrite: () -> Void) async throws -> String {
-        let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+    /// that the field checked still has focus and secure input is off. Returns the text typed.
+    private static func type(_ text: String, verdict: () -> Verdict?, willWrite: () -> Void) async throws -> String {
         let target = try await checkedField(for: text, verdict: verdict, spaced: false)
+        let pid = target.pid
         let source = CGEventSource(stateID: .privateState)
         let units = Array(target.text.utf16)
         // Some apps truncate long unicode strings per event; ~20 UTF-16 units is safe.

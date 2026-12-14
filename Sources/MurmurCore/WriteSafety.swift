@@ -10,6 +10,20 @@ public enum WriteSafety {
         case noElement(AXError)
         /// The app named the focused element, and its subrole read found this.
         case element(Element, Subrole)
+
+        /// The focused element, nil when the app named none.
+        var element: Element? {
+            if case .element(let element, _) = self { element } else { nil }
+        }
+
+        /// The subrole read's answer, if it completed.
+        var verdict: Verdict<Element>? {
+            switch self {
+            case .element(let element, .secure): Verdict(element: element, secure: true)
+            case .element(let element, .notSecure): Verdict(element: element, secure: false)
+            default: nil
+            }
+        }
     }
 
     public enum Subrole: Equatable, Sendable {
@@ -55,6 +69,42 @@ public enum WriteSafety {
             if let verdict, verdict.element == element { return verdict.secure ? .refuse(.passwordField) : .write }
             return answered(error) ? .write : .refuse(.unconfirmedField)
         }
+    }
+
+    /// What the checks right before writing settled on.
+    public enum Check<App, Element: Equatable> {
+        /// Write `text` (with its leading space) into `element` of `app`, the last ones read.
+        case write(app: App?, element: Element?, text: String)
+        /// Don't write; `reads` are the reads that decided it.
+        case refuse(Refusal, reads: Reads<Element>)
+    }
+
+    /// The checks right before writing. Reads the front app's focused element and decides on
+    /// it; for one that may be written to, works out the leading space (`spaced`), then reads
+    /// the focus again so the last read before the write is of who has focus. If the app or the
+    /// element changed meanwhile, the space is dropped and the checks start over for the new
+    /// one; a second change refuses. Each decision takes `verdict` as it is once its read is back.
+    public nonisolated(nonsending) static func check<App: Equatable, Element: Equatable>(
+        frontmost: () -> App?,
+        focus: nonisolated(nonsending) (App?) async -> Reads<Element>,
+        spaced: nonisolated(nonsending) (Element?) async -> String,
+        verdict: () -> Verdict<Element>?
+    ) async -> Check<App, Element> {
+        var last: Reads<Element> = .noElement(.noValue)
+        for _ in 0..<2 {
+            let app = frontmost()
+            let reads = await focus(app)
+            if case .refuse(let refusal) = decide(reads, verdict: verdict()) { return .refuse(refusal, reads: reads) }
+            let text = await spaced(reads.element)
+            last = await focus(app)
+            guard frontmost() == app, last.element == reads.element else { continue }
+            // The first read's answer, if it completed, is newer than the hold's.
+            switch decide(last, verdict: reads.verdict ?? verdict()) {
+            case .write: return .write(app: app, element: reads.element, text: text)
+            case .refuse(let refusal): return .refuse(refusal, reads: last)
+            }
+        }
+        return .refuse(.unconfirmedField, reads: last)
     }
 
     /// Whether typing may go on with the next chunk: the field checked before the first

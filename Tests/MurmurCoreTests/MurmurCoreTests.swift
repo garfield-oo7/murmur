@@ -923,6 +923,112 @@ private let vocabulary = Vocabulary(text: """
         #expect(decide(.element(field, .failed(error)), verdict: (field, secure: true)) == .refuse(.passwordField))
     }
 
+    /// A run of the checks before writing: `reads` answer the focus reads in turn (the last one
+    /// again after that), each with the front app after it; `onRead` runs while a read is out.
+    private struct Run {
+        var reads: [(app: Int32, reads: Reads)]
+        var verdict: WriteSafety.Verdict<Field>?
+        var onRead: (inout Run, Int) -> Void = { _, _ in }
+        private(set) var front: Int32 = 0
+        private(set) var spacedFor: [Field?] = []
+        private var count = 0
+
+        init(_ reads: [(app: Int32, reads: Reads)], verdict: (Field, secure: Bool)? = nil) {
+            self.reads = reads
+            self.verdict = verdict.map { WriteSafety.Verdict(element: $0.0, secure: $0.secure) }
+            front = reads.first?.app ?? 0
+        }
+
+        mutating func check() async -> WriteSafety.Check<Int32, Field> {
+            await WriteSafety.check(
+                frontmost: { front },
+                focus: { _ in
+                    let (app, reads) = self.reads[min(count, self.reads.count - 1)]
+                    onRead(&self, count)
+                    count += 1
+                    front = app
+                    return reads
+                },
+                spaced: { field in
+                    spacedFor.append(field)
+                    return field.map { " text for \($0.id)" } ?? "text"
+                },
+                verdict: { verdict })
+        }
+    }
+
+    private func written(_ check: WriteSafety.Check<Int32, Field>) -> (app: Int32?, field: Field?, text: String)? {
+        if case .write(let app, let field, let text) = check { (app, field, text) } else { nil }
+    }
+
+    private func refusal(_ check: WriteSafety.Check<Int32, Field>) -> WriteSafety.Refusal? {
+        if case .refuse(let refusal, _) = check { refusal } else { nil }
+    }
+
+    @Test func theSameFieldBeforeAndAfterTheSpaceIsWrittenWithItsSpace() async {
+        var run = Run([(1, .element(field, .notSecure)), (1, .element(field, .notSecure))])
+        let result = written(await run.check())
+        #expect(result?.app == 1 && result?.field == field && result?.text == " text for composer")
+    }
+
+    @Test func aPasswordVerdictThatArrivesDuringTheReadDecides() async {
+        // Field A was checked during the hold; field B takes focus, the hold's read finds B secure while
+        // the release's read is out, and B's subrole read then fails with an error that isn't a timeout.
+        let fieldB = Field(pid: 1, id: "password")
+        var run = Run([(1, .element(fieldB, .failed(.failure)))], verdict: (field, secure: false))
+        run.onRead = { run, _ in run.verdict = WriteSafety.Verdict(element: fieldB, secure: true) }
+        #expect(refusal(await run.check()) == .passwordField)
+        #expect(run.spacedFor.isEmpty)
+    }
+
+    @Test func aFieldThatBecomesAPasswordFieldDuringTheSpaceReadIsRefused() async {
+        var run = Run([(1, .element(field, .notSecure)), (1, .element(field, .secure))])
+        #expect(refusal(await run.check()) == .passwordField)
+    }
+
+    @Test func anotherFieldAfterTheSpaceReadIsCheckedAgainWithoutTheOldSpace() async {
+        let search = Field(pid: 1, id: "search")
+        var run = Run([(1, .element(field, .notSecure)), (1, .element(search, .notSecure)),
+                       (1, .element(search, .notSecure)), (1, .element(search, .notSecure))])
+        let result = written(await run.check())
+        #expect(result?.field == search && result?.text == " text for search")
+        #expect(run.spacedFor == [field, search])
+    }
+
+    @Test func anotherAppAfterTheSpaceReadIsCheckedAgain() async {
+        let other = Field(pid: 2, id: "notes")
+        var run = Run([(1, .element(field, .notSecure)), (2, .element(field, .notSecure)),
+                       (2, .element(other, .notSecure)), (2, .element(other, .notSecure))])
+        let result = written(await run.check())
+        #expect(result?.app == 2 && result?.field == other)
+    }
+
+    @Test func focusThatMovesTwiceIsRefused() async {
+        let search = Field(pid: 1, id: "search")
+        var run = Run([(1, .element(field, .notSecure)), (1, .element(search, .notSecure)),
+                       (1, .element(search, .notSecure)), (1, .element(field, .notSecure))])
+        #expect(refusal(await run.check()) == .unconfirmedField)
+    }
+
+    @Test func aTimeoutAfterTheSpaceReadIsVouchedForByTheReadBeforeIt() async {
+        // The first read found the field not secure, newer than the hold's answer.
+        var run = Run([(1, .element(field, .notSecure)), (1, .element(field, .failed(.cannotComplete)))],
+                      verdict: (field, secure: true))
+        #expect(written(await run.check())?.field == field)
+        // With no completed read at all, the hold's answer decides, as at the first read.
+        var slow = Run([(1, .element(field, .failed(.cannotComplete))), (1, .element(field, .failed(.cannotComplete)))],
+                       verdict: (field, secure: false))
+        #expect(written(await slow.check())?.field == field)
+        var unvouched = Run([(1, .element(field, .failed(.cannotComplete)))])
+        #expect(refusal(await unvouched.check()) == .unconfirmedField)
+    }
+
+    @Test func anAppWithoutAccessibilitySupportStillGetsTheText() async {
+        var run = Run([(1, .noElement(.attributeUnsupported)), (1, .noElement(.attributeUnsupported))])
+        let result = written(await run.check())
+        #expect(result?.app == 1 && result?.field == nil && result?.text == "text")
+    }
+
     @Test func typingGoesOnOnlyInTheSameFieldWhileItIsNotSecure() {
         #expect(WriteSafety.mayKeepTyping(into: field, now: .element(field, .notSecure)))
         #expect(WriteSafety.mayKeepTyping(into: field, now: .element(field, .failed(.attributeUnsupported))))
