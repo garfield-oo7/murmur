@@ -1,9 +1,7 @@
 import AppKit
-import MurmurCore
-import os
 import SwiftUI
 
-/// The recording indicator: a small dark capsule at the bottom-center of the screen
+/// The recording indicator: a small dark capsule in the bottom-right corner of the screen
 /// whose white bars follow the microphone level.
 @Observable
 final class FlowPill {
@@ -17,28 +15,13 @@ final class FlowPill {
 
     static let enabledKey = "showPill"
 
-    enum Position: String, CaseIterable, Identifiable {
-        case bottom, center
-        var id: String { rawValue }
-        var title: String { self == .center ? "Center of screen" : "Bottom of screen" }
-
-        static let key = "pillPosition"
-        static var current: Position {
-            UserDefaults.standard.string(forKey: key).flatMap(Position.init) ?? .bottom
-        }
-    }
-
     private(set) var phase = Phase.hidden
-    /// Words recognized so far while dictating: settled text and the current guess.
-    private(set) var caption: (settled: String, pending: String)?
     /// When the current shake (cancel / error) started, for the view's animation.
     private(set) var shakeStart = Date.distantPast
     let meter: LevelMeter
 
     @ObservationIgnored private var panel: NSPanel?
     @ObservationIgnored private var hideTask: Task<Void, Never>?
-    /// The live words drawn in a text box, which the capsule keeps clear of.
-    @ObservationIgnored private var words: CGRect?
 
     init(meter: LevelMeter) {
         self.meter = meter
@@ -54,12 +37,6 @@ final class FlowPill {
         guard isEnabled else { return }
         show()
         phase = .listening(live: false)
-        caption = nil
-    }
-
-    func liveText(settled: String, pending: String) {
-        guard phase == .listening(live: true) || phase == .transcribing else { return }
-        caption = settled.isEmpty && pending.isEmpty ? nil : (settled, pending)
     }
 
     func micLive() {
@@ -71,9 +48,8 @@ final class FlowPill {
         phase = .transcribing
     }
 
-    /// A caption stays up a moment, so the text just typed can be read in it.
     func finished() {
-        hide(after: caption == nil ? .zero : .milliseconds(300))
+        hide(after: .zero)
     }
 
     func cancelled() {
@@ -89,23 +65,6 @@ final class FlowPill {
         shakeStart = .now
         phase = .failed
         hide(after: .milliseconds(700))
-    }
-
-    /// Moves the capsule off the words drawn in a text box, or back to its place (nil). After
-    /// key-up it stays off the words until it hides, so it doesn't jump onto the text just
-    /// written; the next show puts it back.
-    func avoid(_ words: CGRect?) {
-        guard words != self.words else { return }
-        self.words = words
-        guard words != nil || phase != .transcribing, let panel, panel.isVisible else { return }
-        let before = panel.frame.origin
-        position(panel)
-        guard panel.frame.origin != before else { return }
-        let message = words.map {
-            String(format: "capsule at y %.0f, clear of the words at %.0f,%.0f %.0fx%.0f", panel.frame.minY + 14,
-                   $0.minX, $0.minY, $0.width, $0.height)
-        } ?? "back in place"
-        Self.log.notice("pill: \(message, privacy: .public)")
     }
 
     // MARK: Window
@@ -131,7 +90,6 @@ final class FlowPill {
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled else { return }
             phase = .hidden
-            caption = nil
             // Let the collapse animation finish before removing the window.
             try? await Task.sleep(for: .milliseconds(300))
             guard !Task.isCancelled else { return }
@@ -139,9 +97,13 @@ final class FlowPill {
         }
     }
 
-    /// Room for the capsule plus the live-text caption above it; the panel is
-    /// transparent and ignores the mouse, so the empty part is invisible.
-    private static let panelSize = CGSize(width: 560, height: 150)
+    /// Room for the capsule, its shadow and its shake; the panel is transparent and ignores
+    /// the mouse, so the empty part is invisible.
+    private static let margin: CGFloat = 14
+    private static let panelSize = CGSize(width: PillView.capsuleSize.width + 2 * margin,
+                                          height: PillView.capsuleSize.height + 2 * margin)
+    /// From the capsule to the screen's right edge and to the Dock or the bottom edge.
+    private static let inset: CGFloat = 20
 
     private func makePanel() -> NSPanel {
         let panel = NSPanel(contentRect: CGRect(origin: .zero, size: Self.panelSize),
@@ -160,26 +122,13 @@ final class FlowPill {
         return panel
     }
 
-    /// Middle of the screen you're working on, or bottom-center just above the Dock, unless
-    /// that covers the words drawn in a text box. The capsule sits 14 pt above the panel's
-    /// bottom edge, hence the offsets.
+    /// The bottom-right corner of the screen you're working on, above the Dock.
     private func position(_ panel: NSPanel) {
         guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
         let frame = screen.visibleFrame
-        var y = switch Position.current {
-        case .center: frame.midY - 14 - 18
-        case .bottom: frame.minY + 6
-        }
-        if let words {
-            let capsule = CGRect(origin: CGPoint(x: frame.midX - PillView.capsuleSize.width / 2, y: y + 14),
-                                 size: PillView.capsuleSize)
-            // Below the words may overlap the Dock: the pill stays down rather than climbing with them.
-            y = InBoxLayout.capsule(capsule, clearOf: words, screen: screen.frame).minY - 14
-        }
-        panel.setFrameOrigin(CGPoint(x: frame.midX - Self.panelSize.width / 2, y: y))
+        let offset = Self.inset - Self.margin
+        panel.setFrameOrigin(CGPoint(x: frame.maxX - offset - Self.panelSize.width, y: frame.minY + offset))
     }
-
-    private static let log = Logger(subsystem: "io.github.garfield-oo7.Murmur", category: "pill")
 }
 
 // MARK: - View
@@ -201,18 +150,9 @@ private struct PillView: View {
     private var isVisible: Bool { pill.phase != .hidden }
 
     var body: some View {
-        VStack(spacing: 8) {
-            if isVisible, let caption = pill.caption {
-                CaptionView(settled: caption.settled, pending: caption.pending)
-                    .environment(\.colorScheme, .dark)
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
-            }
-            bars
-        }
-        .animation(.easeOut(duration: 0.2), value: pill.caption == nil)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-        .padding(.bottom, 14)
-        .accessibilityHidden(true)
+        bars
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .accessibilityHidden(true)
     }
 
     private var bars: some View {
@@ -284,73 +224,5 @@ private struct PillView: View {
         let elapsed = date.timeIntervalSince(pill.shakeStart)
         guard elapsed < 0.35 else { return 0 }
         return sin(elapsed * 55) * 6 * (1 - elapsed / 0.35)
-    }
-}
-
-/// The last lines of what you've said: settled words, then the recognizer's current
-/// guess dimmed. Above the pill it is white on dark (the pill sets a dark color scheme);
-/// next to the text cursor it follows the system appearance.
-struct CaptionView: View {
-    enum Palette {
-        case pill, system
-
-        var material: Material { self == .pill ? .ultraThinMaterial : .regularMaterial }
-        var tint: Color { .black.opacity(self == .pill ? 0.72 : 0) }
-        var stroke: Color { self == .pill ? .white.opacity(0.14) : Color(nsColor: .separatorColor) }
-        var shadow: Color { .black.opacity(self == .pill ? 0.35 : 0.2) }
-        var settled: Color { self == .pill ? .white : .primary }
-        var guess: Color { self == .pill ? .white.opacity(0.78) : Color(nsColor: .tertiaryLabelColor) }
-    }
-
-    let settled: String
-    let pending: String
-    var lines = 2
-    /// About `lines` lines at `width`; older words scroll off the front.
-    var maxCharacters = 130
-    var width: CGFloat = 480
-    var palette = Palette.pill
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
-        Text(attributed)
-            .font(.system(size: 13, weight: .medium))
-            .lineLimit(lines, reservesSpace: false)
-            .truncationMode(.head)
-            .multilineTextAlignment(.leading)
-            .frame(maxWidth: width, alignment: .leading)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
-            .background(
-                shape
-                    .fill(palette.material)
-                    .overlay(shape.fill(palette.tint))
-                    .overlay(shape.strokeBorder(palette.stroke, lineWidth: 0.5))
-                    .shadow(color: palette.shadow, radius: 8, y: 3)
-            )
-    }
-
-    private var attributed: AttributedString {
-        var (settled, pending) = (settled, pending.trimmingCharacters(in: .whitespaces))
-        if !settled.isEmpty, !pending.isEmpty, settled.last?.isWhitespace == false { settled += " " }
-        // Keep the tail, cutting at a word boundary.
-        let maxCharacters = max(0, maxCharacters)
-        let overflow = settled.count + pending.count - maxCharacters
-        if overflow > 0 {
-            if overflow < settled.count {
-                var tail = settled.dropFirst(overflow)
-                if let space = tail.firstIndex(of: " ") { tail = tail[tail.index(after: space)...] }
-                settled = "…" + tail
-            } else {
-                settled = ""
-                pending = "…" + pending.suffix(maxCharacters)
-            }
-        }
-        var text = AttributedString(settled)
-        text.foregroundColor = palette.settled
-        var guess = AttributedString(pending)
-        guess.foregroundColor = palette.guess
-        text.append(guess)
-        return text
     }
 }
