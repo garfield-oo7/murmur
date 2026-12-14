@@ -1,4 +1,6 @@
 import AppKit
+import MurmurCore
+import os
 import SwiftUI
 
 /// The recording indicator: a small dark capsule at the bottom-center of the screen
@@ -35,6 +37,8 @@ final class FlowPill {
 
     @ObservationIgnored private var panel: NSPanel?
     @ObservationIgnored private var hideTask: Task<Void, Never>?
+    /// The live words drawn in a text box, which the capsule keeps clear of.
+    @ObservationIgnored private var words: CGRect?
 
     init(meter: LevelMeter) {
         self.meter = meter
@@ -85,6 +89,21 @@ final class FlowPill {
         shakeStart = .now
         phase = .failed
         hide(after: .milliseconds(700))
+    }
+
+    /// Moves the capsule off the words drawn in a text box, or back to its place (nil).
+    func avoid(_ words: CGRect?) {
+        guard words != self.words else { return }
+        self.words = words
+        guard let panel, panel.isVisible else { return }
+        let before = panel.frame.origin
+        position(panel)
+        guard panel.frame.origin != before else { return }
+        let message = words.map {
+            String(format: "capsule at y %.0f, clear of the words at %.0f,%.0f %.0fx%.0f", panel.frame.minY + 14,
+                   $0.minX, $0.minY, $0.width, $0.height)
+        } ?? "back in place"
+        Self.log.notice("pill: \(message, privacy: .public)")
     }
 
     // MARK: Window
@@ -139,17 +158,25 @@ final class FlowPill {
         return panel
     }
 
-    /// Middle of the screen you're working on, or bottom-center just above the Dock.
-    /// The capsule sits 14 pt above the panel's bottom edge, hence the offsets.
+    /// Middle of the screen you're working on, or bottom-center just above the Dock, unless
+    /// that covers the words drawn in a text box. The capsule sits 14 pt above the panel's
+    /// bottom edge, hence the offsets.
     private func position(_ panel: NSPanel) {
         guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
         let frame = screen.visibleFrame
-        let y = switch Position.current {
+        var y = switch Position.current {
         case .center: frame.midY - 14 - 18
         case .bottom: frame.minY + 6
         }
+        if let words {
+            let capsule = CGRect(origin: CGPoint(x: frame.midX - PillView.capsuleSize.width / 2, y: y + 14),
+                                 size: PillView.capsuleSize)
+            y = InBoxLayout.capsule(capsule, clearOf: words, screen: frame).minY - 14
+        }
         panel.setFrameOrigin(CGPoint(x: frame.midX - Self.panelSize.width / 2, y: y))
     }
+
+    private static let log = Logger(subsystem: "io.github.garfield-oo7.Murmur", category: "pill")
 }
 
 // MARK: - View
@@ -162,6 +189,11 @@ private struct PillView: View {
     private static let barSpacing: CGFloat = 3
     private static let minBar: CGFloat = 3
     private static let maxBar: CGFloat = 18
+    private static let horizontalPadding: CGFloat = 16
+    private static let verticalPadding: CGFloat = 9
+    static let capsuleSize = CGSize(
+        width: CGFloat(barCount) * barWidth + CGFloat(barCount - 1) * barSpacing + 2 * horizontalPadding,
+        height: maxBar + 2 * verticalPadding)
 
     private var isVisible: Bool { pill.phase != .hidden }
 
@@ -193,8 +225,8 @@ private struct PillView: View {
                 }
             }
             .frame(height: Self.maxBar)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 9)
+            .padding(.horizontal, Self.horizontalPadding)
+            .padding(.vertical, Self.verticalPadding)
             .background(capsuleBackground)
             .offset(x: shakeOffset(at: context.date))
         }

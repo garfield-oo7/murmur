@@ -790,6 +790,18 @@ private let vocabulary = Vocabulary(text: """
         #expect(withText.frame == area && withText.lines.count == 1 && withText.lines[0].text.hasPrefix("…"))
     }
 
+    @Test func thePillMovesBelowTheWordsElseAboveThem() {
+        let screen = CGRect(x: 0, y: 0, width: 1800, height: 1169)
+        let capsule = CGRect(x: 852.5, y: 26, width: 95, height: 36)
+        let line = CGRect(x: 657, y: 50, width: 770, height: 25)
+        #expect(InBoxLayout.capsule(capsule, clearOf: line, screen: screen) == CGRect(x: 852.5, y: 8, width: 95, height: 36))
+        #expect(InBoxLayout.capsule(capsule, clearOf: CGRect(x: 0, y: 500, width: 1800, height: 25), screen: screen) == capsule)
+        // Above a Dock 72 pt tall there are only 29 pt below T3 Code's line: the capsule goes above it.
+        let visible = CGRect(x: 0, y: 72, width: 1800, height: 1058)
+        #expect(InBoxLayout.capsule(CGRect(x: 852.5, y: 92, width: 95, height: 36), clearOf: emptyT3, screen: visible)
+            == CGRect(x: 852.5, y: 132, width: 95, height: 36))
+    }
+
     @Test func pendingOnlyCaptionsStartAtTheCaret() {
         #expect(InBoxLayout.caption(settled: "", pending: " hello") == "hello")
         #expect(InBoxLayout.caption(settled: "Hello", pending: "world") == "Hello world")

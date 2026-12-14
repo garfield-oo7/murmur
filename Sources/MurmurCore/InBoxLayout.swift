@@ -180,3 +180,17 @@ public struct InBoxLayout: Equatable, Sendable {
         return lines + [current]
     }
 }
+
+extension InBoxLayout {
+    /// Where the pill's capsule goes while words are drawn in a field: where it is unless it
+    /// would cover them, else just below them, else just above them, kept on `screen` (its
+    /// visible frame, so not over the Dock).
+    public static func capsule(_ capsule: CGRect, clearOf words: CGRect, screen: CGRect, gap: CGFloat = 6) -> CGRect {
+        guard capsule.intersects(words) else { return capsule }
+        var moved = capsule
+        moved.origin.y = words.minY - gap - capsule.height
+        if screen.encloses(moved) { return moved }
+        moved.origin.y = words.maxY + gap
+        return screen.encloses(moved) ? moved : capsule
+    }
+}

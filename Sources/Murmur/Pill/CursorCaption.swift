@@ -43,6 +43,8 @@ final class CursorCaption {
     @ObservationIgnored private var hideTask: Task<Void, Never>?
     /// Hides the box once the read that placed it is too old.
     @ObservationIgnored private var expiry: Task<Void, Never>?
+    /// Gets the box's frame while it shows the words, and nil once it doesn't.
+    @ObservationIgnored var onBoxFrame: ((CGRect?) -> Void)?
 
     /// Three lines of caption plus room for its shadow.
     private static let height: CGFloat = 84
@@ -81,6 +83,7 @@ final class CursorCaption {
         let panel = preparedPanel(frame: layout.frame)
         if let host, panel.contentView !== host { panel.contentView = host }
         panel.orderFrontRegardless()
+        onBoxFrame?(nil)
     }
 
     /// Draws `text` inside the field from its caret, gray and italic like the Claude app.
@@ -108,6 +111,7 @@ final class CursorCaption {
         view.needsDisplay = true
         if panel.contentView !== view { panel.contentView = view }
         panel.orderFrontRegardless()
+        onBoxFrame?(layout.frame)
         expire(box.readAt)
     }
 
@@ -156,6 +160,7 @@ final class CursorCaption {
         expiry?.cancel()
         caption = nil
         panel?.orderOut(nil)
+        onBoxFrame?(nil)
     }
 
     private func makePanel(frame: CGRect) -> NSPanel {
@@ -163,7 +168,8 @@ final class CursorCaption {
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = false
-        panel.level = .statusBar
+        // One below the pill, so the words never cover it.
+        panel.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue - 1)
         panel.ignoresMouseEvents = true
         panel.isReleasedWhenClosed = false
         panel.hidesOnDeactivate = false

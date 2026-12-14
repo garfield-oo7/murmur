@@ -41,6 +41,7 @@ final class DictationController {
 
     init() {
         pill = FlowPill(meter: meter)
+        cursorCaption.onBoxFrame = { [pill] in pill.avoid($0) }
     }
 
     @ObservationIgnored private var session: DictationSession?
