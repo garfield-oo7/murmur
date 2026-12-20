@@ -12,7 +12,6 @@ public struct LiveCaption: Sendable {
     private var rawSeparator = ""
     private var rawSuffix = ""
     private var suffixAtSentenceStart = true
-    private var splitAtHardBoundary = true
     private var fixedPrefix = ""
     private var fixedSuffix = ""
 
@@ -31,8 +30,7 @@ public struct LiveCaption: Sendable {
         }
         if tail.isEmpty {
             if rawPrefix.isEmpty { return (fixedSuffix, "") }
-            if splitAtHardBoundary { return (fixedPrefix + rawSeparator + fixedSuffix, "") }
-            return (vocabulary.canonicalize(confirmed), "")
+            return (fixedPrefix + rawSeparator + fixedSuffix, "")
         }
         let fixed = fixedSuffix
         let caption = vocabulary.canonicalize(Self.join(rawSuffix, tail), sentenceStart: suffixAtSentenceStart)
@@ -76,10 +74,14 @@ public struct LiveCaption: Sendable {
                 rawSeparator = sep
                 rawSuffix = rest
                 suffixAtSentenceStart = seam.endsSentence
-                splitAtHardBoundary = splitAtHardBoundary && seam.isHardBoundary
                 fixedSuffix = vocabulary.canonicalize(rawSuffix, sentenceStart: suffixAtSentenceStart)
                 return
             }
+            // No safe sentence/clause boundary in the trailing suffix yet: keep the already-frozen
+            // hard-boundary prefix and canonicalize the entire trailing clause without cutting mid-clause.
+            rawSuffix = newSuffix
+            fixedSuffix = vocabulary.canonicalize(rawSuffix, sentenceStart: suffixAtSentenceStart)
+            return
         }
 
         if Self.wordCount(confirmed) <= Self.maxWindowWords {
@@ -87,7 +89,6 @@ public struct LiveCaption: Sendable {
             rawSeparator = ""
             rawSuffix = confirmed
             suffixAtSentenceStart = true
-            splitAtHardBoundary = true
             fixedPrefix = ""
             fixedSuffix = vocabulary.canonicalize(confirmed)
             return
@@ -98,7 +99,6 @@ public struct LiveCaption: Sendable {
             rawSeparator = String(confirmed[seam.sepStart..<seam.sepEnd])
             rawSuffix = String(confirmed[seam.sepEnd...])
             suffixAtSentenceStart = seam.endsSentence
-            splitAtHardBoundary = seam.isHardBoundary
             fixedPrefix = vocabulary.canonicalize(rawPrefix)
             fixedSuffix = vocabulary.canonicalize(rawSuffix, sentenceStart: suffixAtSentenceStart)
         } else {
@@ -106,7 +106,6 @@ public struct LiveCaption: Sendable {
             rawSeparator = ""
             rawSuffix = confirmed
             suffixAtSentenceStart = true
-            splitAtHardBoundary = true
             fixedPrefix = ""
             fixedSuffix = vocabulary.canonicalize(confirmed)
         }
@@ -115,7 +114,6 @@ public struct LiveCaption: Sendable {
     private struct Seam {
         let sepStart: String.Index
         let sepEnd: String.Index
-        let isHardBoundary: Bool
         let endsSentence: Bool
     }
 
@@ -133,9 +131,9 @@ public struct LiveCaption: Sendable {
         return count
     }
 
-    /// Finds the latest safe whitespace seam in `text` leaving at least `minTrailingWords` words
-    /// after it. Prefers a hard sentence/clause boundary (`.!?;:\n`, skipping abbreviations like
-    /// `Op. 5.5`), falling back to a plain word boundary at `minTrailingWords` from the end.
+    /// Finds the latest safe sentence/clause boundary (`.!?;:\n`, skipping abbreviations like
+    /// `Op. 5.5`) in `text` leaving at least `minTrailingWords` words after it. Returns `nil` when
+    /// no safe boundary exists so callers fall back to full canonicalization instead of cutting mid-clause.
     private static func findSeam(in text: String, minTrailingWords: Int) -> Seam? {
         var words: [(start: String.Index, end: String.Index)] = []
         var i = text.startIndex
@@ -148,33 +146,31 @@ public struct LiveCaption: Sendable {
         }
         guard words.count > minTrailingWords else { return nil }
         let lastAllowed = words.count - minTrailingWords - 1
-        // Prefer the latest hard boundary (sentence stop, semicolon, colon, or newline).
+        // Only freeze at a hard boundary (sentence stop, semicolon, colon, or newline).
         for idx in stride(from: lastAllowed, through: 0, by: -1) {
             let prev = words[idx]
             let next = words[idx + 1]
             let sep = text[prev.end..<next.start]
             if sep.contains(where: \.isNewline) {
-                return Seam(sepStart: prev.end, sepEnd: next.start, isHardBoundary: true, endsSentence: true)
+                return Seam(sepStart: prev.end, sepEnd: next.start, endsSentence: true)
             }
             guard let lastChar = text[prev.start..<prev.end].last else { continue }
             if "!?".contains(lastChar) {
-                return Seam(sepStart: prev.end, sepEnd: next.start, isHardBoundary: true, endsSentence: true)
+                return Seam(sepStart: prev.end, sepEnd: next.start, endsSentence: true)
             }
             if ";:".contains(lastChar) {
-                return Seam(sepStart: prev.end, sepEnd: next.start, isHardBoundary: true, endsSentence: false)
+                return Seam(sepStart: prev.end, sepEnd: next.start, endsSentence: false)
             }
             if lastChar == "." {
                 // Avoid splitting abbreviations like "Op. 5.5".
                 let wordBody = text[prev.start..<text.index(before: prev.end)]
                 let nextFirst = text[next.start]
                 if wordBody.count >= 3 && !nextFirst.isNumber {
-                    return Seam(sepStart: prev.end, sepEnd: next.start, isHardBoundary: true, endsSentence: true)
+                    return Seam(sepStart: prev.end, sepEnd: next.start, endsSentence: true)
                 }
             }
         }
-        let fallbackPrev = words[lastAllowed]
-        let fallbackNext = words[lastAllowed + 1]
-        return Seam(sepStart: fallbackPrev.end, sepEnd: fallbackNext.start, isHardBoundary: false, endsSentence: false)
+        return nil
     }
 
     /// `text` then `next`, with a space between unless `next` starts with closing punctuation.

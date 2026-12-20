@@ -338,7 +338,7 @@ garfield-oo7
 # ("tail scale", "open f1") are fixed automatically and don't need rules.
 
 ## Corrections
-Murmur | ?mural [app dictation vocabulary pill transcription history] | ?murals [app dictation vocabulary pill transcription history] | marmar [app dictation dictate Hindi English recognizer audio languages] | !MOMA | !Mermun
+Murmur | ?mural [app dictation vocabulary pill transcription history] | ?murals [app dictation vocabulary pill transcription history] | marmar [app dictation dictate Hindi English recognizer audio languages] | ?MOMA [app dictation audio ram voice transcribe] | !Mermun
 Murmur app | mama app | MyMA app
 Murmur application | !murderer application | !moment application
 TouchDeck | !touch desk | !tocuhdesk | !tochdesk
@@ -364,7 +364,7 @@ GLM 5.3 | GLM 553 | GLM fiber three
 Opus 5.5 | Op. 5.5 | office 5.5
 Fable 5.1 | favor 5.1
 xhigh | ?X high [agent reasoning opus high model max run] | ?ex high [agent reasoning opus high model max run]
-ElevenLabs | ?11 apps [api voice audio narration credits] | eleven labs [api voice credits key audio] | ?11 labs [api voice credits key audio] | 11 laps | 11 lab | 11 lap | !11 episodes
+ElevenLabs | ?11 apps [api voice audio narration credits] | eleven labs [api voice credits key audio] | ?11 labs [api voice credits key audio] | 11 laps | 11 lab | 11 lap | ?11 episodes [api voice audio narration credits key]
 ElevenReader | !11 reader
 UI/UX | URUX | UYUX
 API | EPI
@@ -460,7 +460,7 @@ Pinnacle@Duxton | pinnacle at Duxton
 vocabulary | vocability
 dev box | !def box | Def box
 spectral pack | !spectral back
-hands-free | hence free [Sidekick push-to-talk talk mic mode]
+hands-free | hands free [Sidekick push-to-talk talk mic mode] | hence free [Sidekick push-to-talk talk mic mode]
 push-to-talk | push to talk [Sidekick hands-free mic]
 Sidekick
 ultracode | !ultra code | !Utra code | !altra code | ?utter code
@@ -485,5 +485,5 @@ inference engineering | !influence engineering
 GitHub | !KitHub
 Postgres | postpress
 swarm | ?swamp [slash board thread agent agents T3]
-thread | ?threat [new open settle T3 Spotify subagent subagents]
+thread | ?threat [T3 subagent subagents Claude Codex Spotify chat]
 threads | ?threats [open settle stop T3 Claude]

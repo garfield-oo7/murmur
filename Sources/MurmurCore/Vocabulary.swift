@@ -146,12 +146,15 @@ public struct Vocabulary: Sendable {
             // Canonicalize by spelling only when that can't capitalize ordinary prose:
             // skip single words that are plain English ("Go", "Linear", "Modal").
             let termTokens = Self.tokenize(term)
-            let wordTokenCount = termTokens.count(where: \.isWord)
+            let wordTokens = termTokens.filter(\.isWord)
+            let hasTechnicalWordToken = wordTokens.contains { tok in
+                !Self.isDictionaryWord(tok.text) || tok.text.contains(where: \.isNumber)
+            }
             if !term.contains(" "), !Self.isDictionaryWord(term) { markers.insert(term) }
             if term.first?.isUppercase == true { capitalizedMarkers.insert(term) }
-            if wordTokenCount >= 2, term.contains(" ") || !Self.isDictionaryWord(term) {
+            if wordTokens.count >= 2, term.contains(" ") || hasTechnicalWordToken {
                 phraseMarkers.insert(Self.normalize(term))
-                maxPhraseWords = max(maxPhraseWords, wordTokenCount)
+                maxPhraseWords = max(maxPhraseWords, wordTokens.count)
             }
             if term.contains(" ") || !Self.isDictionaryWord(term) {
                 canonical[Self.normalize(term)] = term

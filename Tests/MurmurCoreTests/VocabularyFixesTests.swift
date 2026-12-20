@@ -104,9 +104,23 @@ import Testing
             "We hiked past the swamp before sunset.",
             "That storm is a real threat to the crops.",
             "Put the bill form above the counter, please.",
+            "We watched 11 episodes last weekend.",
+            "We visited MoMA yesterday.",
+            "A new threat to wildlife has emerged.",
+            "I was driving hands free when the cat clawed me.",
+            "I was driving hands-free when the cat clawed me.",
+            "We drove hands free and then sold the car.",
+            "We set it up with push to talk so the soul of the team stayed aligned.",
         ] {
             #expect(bundled.canonicalize(prose) == prose)
         }
+        // Technical cues still rewrite the gated rules cleanly.
+        #expect(bundled.canonicalize("Open the Spotify threat to check the track.")
+            == "Open the Spotify thread to check the track.")
+        #expect(bundled.canonicalize("Fix the MOMA ram leak in the dictation app.")
+            == "Fix the Murmur ram leak in the dictation app.")
+        #expect(bundled.canonicalize("Check the 11 episodes API credits.")
+            == "Check the ElevenLabs API credits.")
     }
 
     @Test func bundledRuleImprovements() throws {
@@ -194,6 +208,20 @@ import Testing
         // Settled final text with empty tail matches full canonicalization byte-for-byte.
         let finalSplit = caption.split(confirmed: withCross + " scale today.", tail: "")
         #expect(finalSplit == (vocab.canonicalize(withCross + " scale today."), ""))
+    }
+
+    @Test func liveCaptionDoesNotSplitMidTermWithoutSafeBoundary() throws {
+        let vocab = try Self.loadBundled()
+        var caption = LiveCaption(vocabulary: vocab)
+        let confirmed = (Array(repeating: "one", count: 20)
+            + ["tail", "scale"]
+            + Array(repeating: "two", count: 24)).joined(separator: " ")
+        let split = caption.split(confirmed: confirmed, tail: "today")
+        let expectedConfirmed = vocab.canonicalize(confirmed)
+        #expect(expectedConfirmed.contains("Tailscale"))
+        #expect(split.settled == expectedConfirmed)
+        #expect(split.pending == "today")
+        #expect(split.settled + " " + split.pending == vocab.canonicalize(confirmed + " today"))
     }
 
     @Test func liveTranscriptWindowedOverlapMatchesLongConfirmedText() {
