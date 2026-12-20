@@ -63,6 +63,8 @@ enum TextInserter {
     }
 
     private static let log = Logger(subsystem: "io.github.garfield-oo7.Murmur", category: "insert")
+    /// Short timeout applied to every AX read so slow apps can't stall typing or release.
+    nonisolated static let axTimeout: Float = 0.2
 
     /// `hotkey`: the dictation shortcut's modifiers, which may still be down at release.
     /// `releasedAt`: when the shortcut was released, for the log. `evidence`: this dictation's
@@ -89,7 +91,7 @@ enum TextInserter {
             let target = try await checkedField(for: text, evidence: evidence)
             inserted = target.text
             do {
-                try setSelectedText(target.text, in: target.field)
+                try await setSelectedText(target.text, in: target.field)
             } catch Failure.accessibilityRejected(let error) {
                 log.notice("AX insert failed in \(app, privacy: .public) (AX error \(error.rawValue, privacy: .public)); pasting instead")
                 // Focus may have moved meanwhile: the paste works out the space for its own field.
@@ -158,12 +160,12 @@ enum TextInserter {
         }
     }
 
-    /// The focused element of the app with `pid`. Waits at most 0.25 s, and tries once more
+    /// The focused element of the app with `pid`. Waits at most `axTimeout`, and tries once more
     /// after a timeout. The limit is set on the app's element, never the system-wide one,
     /// which would set it for every app.
-    nonisolated private static func focused(pid: pid_t) -> WriteSafety.Focus<Field> {
+    nonisolated static func focused(pid: pid_t) -> WriteSafety.Focus<Field> {
         let app = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(app, 0.25)
+        AXUIElementSetMessagingTimeout(app, axTimeout)
         var focused: CFTypeRef?
         var result = AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &focused)
         if result == .cannotComplete {
@@ -179,9 +181,9 @@ enum TextInserter {
         return .element(Field(pid: owner, element: element))
     }
 
-    /// Whether `field` is a password field. Waits at most 0.25 s.
-    nonisolated private static func subrole(of field: Field) -> WriteSafety.Subrole {
-        AXUIElementSetMessagingTimeout(field.element, 0.25)
+    /// Whether `field` is a password field. Waits at most `axTimeout`.
+    nonisolated static func subrole(of field: Field) -> WriteSafety.Subrole {
+        AXUIElementSetMessagingTimeout(field.element, axTimeout)
         var subrole: CFTypeRef?
         let result = AXUIElementCopyAttributeValue(field.element, kAXSubroleAttribute as CFString, &subrole)
         return WriteSafety.Subrole(result, subrole: subrole as? String)
@@ -199,28 +201,41 @@ enum TextInserter {
 
     // MARK: Paste
 
-    /// Puts back what was on the clipboard before the last paste. It finishes about 400 ms
-    /// after ⌘V; the next paste waits for it, so it never saves our text as the user's.
-    private static var pendingRestore: Task<Void, Never>?
+    /// Off-critical-path clipboard restore (~800 ms after ⌘V so loaded Electron apps never
+    /// miss it). A subsequent paste cancels this task immediately and inherits the user's
+    /// original snapshot if nothing else was copied in between, avoiding any blocking wait.
+    private static var pendingRestore: (task: Task<Void, Never>, saved: Snapshot, changeCount: Int)?
 
-    /// Returns once the clipboard holds again what was there before the last paste.
-    static func clipboardRestored() async {
-        await pendingRestore?.value
-    }
-
-    /// Checks the field, then pastes through the clipboard and puts the user's clipboard
-    /// back. Returns the text pasted.
+    /// Checks the field, then pastes through the clipboard and schedules an off-critical-path
+    /// restore of the user's clipboard. Returns the text pasted.
     private static func paste(_ text: String, evidence: Evidence) async throws -> String {
-        await clipboardRestored()
         let pasteboard = NSPasteboard.general
+        var handoff: (saved: Snapshot, changeCount: Int)?
+        if let pending = pendingRestore {
+            pending.task.cancel()
+            pendingRestore = nil
+            if pasteboard.changeCount == pending.changeCount {
+                handoff = (pending.saved, pending.changeCount)
+            }
+        }
+        var didWrite = false
+        defer {
+            // If this paste aborts before writing, don't leave the previous paste's text stranded.
+            if !didWrite, let handoff, pasteboard.changeCount == handoff.changeCount {
+                scheduleRestore(handoff.saved, to: pasteboard, expectedChange: handoff.changeCount)
+            }
+        }
+        var carried = handoff?.saved
         var retried = false
         while true {
             let change = pasteboard.changeCount
-            let saved = snapshot(pasteboard)
+            let saved = carried ?? snapshot(pasteboard)
+            carried = nil
             let target = try await checkedField(for: text, evidence: evidence)
             switch WriteSafety.clipboardStep(changed: pasteboard.changeCount != change, retried: retried) {
             case .write:
                 try write(target.text, to: pasteboard, restoring: saved)
+                didWrite = true
                 return target.text
             case .snapshotAgain:
                 log.notice("clipboard changed while checking the field; saving it again")
@@ -247,13 +262,25 @@ enum TextInserter {
         postKey(keyCode(for: "v") ?? CGKeyCode(kVK_ANSI_V), flags: .maskCommand)
 
         // Apps read the pasteboard when they handle ⌘V, sometimes a little later
-        // (Electron). Restore afterwards, unless something else has been copied since.
-        pendingRestore = Task {
-            try? await Task.sleep(for: .milliseconds(400))
-            if pasteboard.changeCount == ourChange {
+        // (loaded Electron apps). Restore off the critical path unless cancelled or overwritten.
+        scheduleRestore(saved, to: pasteboard, expectedChange: ourChange)
+    }
+
+    private static func scheduleRestore(_ saved: Snapshot, to pasteboard: NSPasteboard, expectedChange: Int) {
+        let task = Task {
+            do {
+                try await Task.sleep(for: .milliseconds(800))
+            } catch {
+                return
+            }
+            if pasteboard.changeCount == expectedChange {
                 restore(saved, to: pasteboard)
             }
+            if pendingRestore?.changeCount == expectedChange {
+                pendingRestore = nil
+            }
         }
+        pendingRestore = (task, saved, expectedChange)
     }
 
     private typealias Snapshot = [[(NSPasteboard.PasteboardType, Data)]]
@@ -281,7 +308,7 @@ enum TextInserter {
     private static func type(_ text: String, evidence: Evidence) async throws -> String {
         let target = try await checkedField(for: text, evidence: evidence)
         let pid = target.pid
-        let source = CGEventSource(stateID: .privateState)
+        let source = makePrivateSource()
         let units = Array(target.text.utf16)
         // Some apps truncate long unicode strings per event; ~20 UTF-16 units is safe.
         var start = 0
@@ -312,25 +339,20 @@ enum TextInserter {
 
     // MARK: Accessibility
 
-    private static func focusedElement() -> AXUIElement? {
-        let system = AXUIElementCreateSystemWide()
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(system, kAXFocusedUIElementAttribute as CFString, &value) == .success,
-              let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
-        return (value as! AXUIElement)
-    }
-
-    /// Sets the selected text of the field just checked. A field that didn't answer may or
-    /// may not have taken the text, so that is never retried as a paste.
-    private static func setSelectedText(_ text: String, in field: Field?) throws {
+    /// Sets the selected text of the field just checked, off the main actor. A field that
+    /// didn't answer may or may not have taken the text, so that is never retried as a paste.
+    private static func setSelectedText(_ text: String, in field: Field?) async throws {
         guard let field else { throw Failure.accessibilityRejected(.noValue) }
         guard !IsSecureEventInputEnabled() else { throw Failure.secureInput }
-        // The check left a 0.25 s limit on this element; a set gets the default (~6 s).
-        AXUIElementSetMessagingTimeout(field.element, 0)
-        switch AXUIElementSetAttributeValue(field.element, kAXSelectedTextAttribute as CFString, text as CFTypeRef) {
+        let result = await Task.detached { () -> AXError in
+            // The check left a short limit on this element; a write gets the default (~6 s).
+            AXUIElementSetMessagingTimeout(field.element, 0)
+            return AXUIElementSetAttributeValue(field.element, kAXSelectedTextAttribute as CFString, text as CFTypeRef)
+        }.value
+        switch result {
         case .success: return
         case .cannotComplete: throw Failure.accessibilityNoAnswer
-        case let result: throw Failure.accessibilityRejected(result)
+        default: throw Failure.accessibilityRejected(result)
         }
     }
 
@@ -341,6 +363,7 @@ enum TextInserter {
               !CharacterSet.punctuationCharacters.contains(first),
               let element = field?.element else { return text }
 
+        AXUIElementSetMessagingTimeout(element, axTimeout)
         var rangeValue: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &rangeValue) == .success,
               let rangeValue, CFGetTypeID(rangeValue) == AXValueGetTypeID() else { return text }
@@ -357,70 +380,144 @@ enum TextInserter {
         return needsSpace ? " " + text : text
     }
 
-    /// Whether the text right before the caret in `field` is `typed`, with nothing selected.
-    /// Nil when the field doesn't say. Waits at most 0.25 s per read.
-    nonisolated static func caretFollows(_ typed: String, in field: Field?) -> Bool? {
+    /// A verified match of Murmur's typed span right before the caret.
+    nonisolated struct CaretMatch: Equatable, Sendable {
+        /// The exact substring in the field immediately preceding the caret.
+        let text: String
+        /// Updated UTF-16 offset where Murmur's span begins.
+        let anchor: Int
+    }
+
+    /// The current caret UTF-16 offset when nothing is selected, or nil if unreadable.
+    nonisolated static func caretLocation(in field: Field?) -> Int? {
         guard let element = field?.element else { return nil }
-        AXUIElementSetMessagingTimeout(element, 0.25)
+        AXUIElementSetMessagingTimeout(element, axTimeout)
+        var rangeValue: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &rangeValue) == .success,
+              let rangeValue, CFGetTypeID(rangeValue) == AXValueGetTypeID() else { return nil }
+        var selection = CFRange()
+        guard AXValueGetValue(rangeValue as! AXValue, .cfRange, &selection), selection.length == 0 else { return nil }
+        return selection.location
+    }
+
+    /// Checks whether the text right before the caret in `field` corresponds to `typed`.
+    /// Returns:
+    /// - outer `nil` when the field doesn't expose its selection/text via AX;
+    /// - `.some(nil)` when the field answered and the text does not match (or text is selected);
+    /// - `.some(.some(match))` with the exact substring currently in the field and its anchor.
+    nonisolated static func matchedTextBeforeCaret(
+        _ typed: String,
+        anchor: Int?,
+        in field: Field?
+    ) -> CaretMatch?? {
+        guard let element = field?.element else { return nil }
+        AXUIElementSetMessagingTimeout(element, axTimeout)
         var rangeValue: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &rangeValue) == .success,
               let rangeValue, CFGetTypeID(rangeValue) == AXValueGetTypeID() else { return nil }
         var selection = CFRange()
         guard AXValueGetValue(rangeValue as! AXValue, .cfRange, &selection) else { return nil }
-        let length = typed.utf16.count
-        guard selection.length == 0, selection.location >= length else { return false }
-        var range = CFRange(location: selection.location - length, length: length)
+        guard selection.length == 0 else { return .some(nil) }
+        if typed.isEmpty { return .some(.some(CaretMatch(text: "", anchor: selection.location))) }
+        guard selection.location > 0 else { return .some(nil) }
+
+        let windowStart = max(0, selection.location - (typed.utf16.count + 32))
+        let readStart: Int
+        if let anchor, anchor >= 0, anchor <= selection.location,
+           selection.location - anchor <= typed.utf16.count + 64 {
+            readStart = min(windowStart, anchor)
+        } else {
+            readStart = windowStart
+        }
+        var range = CFRange(location: readStart, length: selection.location - readStart)
         guard let argument = AXValueCreate(.cfRange, &range) else { return nil }
         var value: CFTypeRef?
         guard AXUIElementCopyParameterizedAttributeValue(element, kAXStringForRangeParameterizedAttribute as CFString,
                                                          argument, &value) == .success,
-              let before = value as? String else { return nil }
-        return LiveEdit.matches(fieldText: before, typed: typed)
+              let beforeCaret = value as? String else { return nil }
+
+        var ownedByAnchor: String?
+        if let anchor, anchor >= readStart, anchor <= selection.location {
+            let offset = anchor - readStart
+            if let utf16Idx = beforeCaret.utf16.index(beforeCaret.utf16.startIndex, offsetBy: offset,
+                                                      limitedBy: beforeCaret.utf16.endIndex),
+               let charIdx = String.Index(utf16Idx, within: beforeCaret) {
+                ownedByAnchor = String(beforeCaret[charIdx...])
+            }
+        }
+
+        guard let matched = LiveEdit.matchBeforeCaret(beforeCaret: beforeCaret, typed: typed,
+                                                      ownedByAnchor: ownedByAnchor) else {
+            return .some(nil)
+        }
+        return .some(.some(CaretMatch(text: matched, anchor: max(0, selection.location - matched.utf16.count))))
     }
 
-    /// Self-test only: the focused element's full text, to check what landed.
-    static func focusedTextForTesting() -> String? {
-        guard let element = focusedElement() else { return nil }
-        var value: CFTypeRef?
-        AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &value)
-        return value as? String
+    /// Whether the text right before the caret in `field` is `typed`, with nothing selected.
+    /// Nil when the field doesn't say. Waits at most `axTimeout` per read.
+    nonisolated static func caretFollows(_ typed: String, in field: Field?) -> Bool? {
+        matchedTextBeforeCaret(typed, anchor: nil, in: field).map { $0 != nil }
+    }
+
+    /// Self-test only: the focused element's full text, read off the main actor with a short timeout.
+    static func focusedTextForTesting(pid: pid_t?) async -> String? {
+        guard let pid else { return nil }
+        return await Task.detached { () -> String? in
+            guard case .element(let field) = focused(pid: pid) else { return nil }
+            AXUIElementSetMessagingTimeout(field.element, axTimeout)
+            var value: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(field.element, kAXValueAttribute as CFString, &value) == .success else {
+                return nil
+            }
+            return value as? String
+        }.value
     }
 
     // MARK: Keyboard helpers
 
     /// Modifiers still down when the transcript is ready could turn ⌘V into another
-    /// shortcut. Wait up to 1 s for them to be released, but only 150 ms when just the
-    /// hotkey's own are held: people keep Option down to chain dictations, and ⌘V comes
-    /// from a private source with explicit flags.
+    /// shortcut. Wait briefly for them to be released (50 ms when only the hotkey's own
+    /// modifiers are held, 500 ms for others): ⌘V comes from a private source with explicit flags.
     private static func waitForModifierRelease(holding hotkey: CGEventFlags) async {
         let modifiers: CGEventFlags = [.maskAlternate, .maskControl, .maskShift, .maskCommand]
         let start = ContinuousClock.now
         while true {
             let held = CGEventSource.flagsState(.combinedSessionState).intersection(modifiers)
-            let limit: Duration = hotkey.isSuperset(of: held) ? .milliseconds(150) : .seconds(1)
+            let limit: Duration = hotkey.isSuperset(of: held) ? .milliseconds(50) : .milliseconds(500)
             guard !held.isEmpty, ContinuousClock.now - start < limit else { return }
             try? await Task.sleep(for: .milliseconds(10))
         }
     }
 
-    /// Types `units` as one key event with no modifiers. A private source keeps physically held
-    /// keys (⌥ of the shortcut) out of it.
+    /// Private event source with zero local-event suppression so synthetic typing/deletes
+    /// neither inherit physically held modifiers nor suppress physical key-up delivery.
+    static func makePrivateSource() -> CGEventSource? {
+        let source = CGEventSource(stateID: .privateState)
+        source?.localEventsSuppressionInterval = 0
+        return source
+    }
+
+    /// Types `units` as one key event with no modifiers. Posted to `.cgSessionEventTap` from a
+    /// private source with `.maskNonCoalesced` so physically held keys (⌥) never leak in.
     static func postText(_ units: [UInt16], source: CGEventSource?) {
         for down in [true, false] {
             let event = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down)
-            event?.flags = []
+            event?.flags = .maskNonCoalesced
             event?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
-            event?.post(tap: .cghidEventTap)
+            event?.post(tap: .cgSessionEventTap)
         }
     }
 
-    static func postKey(_ keyCode: CGKeyCode, flags: CGEventFlags) {
-        // A private source keeps physically held keys out of the synthesized event.
-        let source = CGEventSource(stateID: .privateState)
+    /// Posts a key press + release with explicit flags and `.maskNonCoalesced` via
+    /// `.cgSessionEventTap` so physically held modifiers (e.g. ⌥ during live typing) cannot
+    /// turn ⌫ into ⌥⌫ word-delete or ⌘V into ⌥⌘V, and rapid backspaces do not coalesce.
+    static func postKey(_ keyCode: CGKeyCode, flags: CGEventFlags, source: CGEventSource? = nil) {
+        let source = source ?? makePrivateSource()
+        let explicitFlags = flags.union(.maskNonCoalesced)
         for down in [true, false] {
             let event = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: down)
-            event?.flags = flags
-            event?.post(tap: .cghidEventTap)
+            event?.flags = explicitFlags
+            event?.post(tap: .cgSessionEventTap)
         }
     }
 

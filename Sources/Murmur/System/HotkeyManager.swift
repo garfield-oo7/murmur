@@ -93,7 +93,7 @@ final class HotkeyManager {
     /// hotkeys are off, so its own ⌫ reaches the app instead of starting over.
     @ObservationIgnored private var cancelKeySuspensions = 0
 
-    @ObservationIgnored var onPress: (() -> Void)?
+    @ObservationIgnored var onPress: (() -> Bool)?
     @ObservationIgnored var onRelease: (() -> Void)?
     @ObservationIgnored var onCancel: (() -> Void)?
     /// ⌫ while held: throw away what's been said and keep listening.
@@ -102,6 +102,7 @@ final class HotkeyManager {
     @ObservationIgnored private var hotKeyRef: EventHotKeyRef?
     @ObservationIgnored private var cancelRefs: [EventHotKeyRef] = []
     @ObservationIgnored private var handlerRef: EventHandlerRef?
+    @ObservationIgnored private var releaseWatchdog: Task<Void, Never>?
 
     private static let signature: OSType = 0x4D524D52 // 'MRMR'
     private static let mainID: UInt32 = 1
@@ -189,8 +190,43 @@ final class HotkeyManager {
         if let hotKeyRef { UnregisterEventHotKey(hotKeyRef) }
         hotKeyRef = nil
         registrationStatus = nil
+        releaseHold()
+    }
+
+    private func releaseHold() {
+        releaseWatchdog?.cancel()
+        releaseWatchdog = nil
         isHeld = false
         updateCancelKeys()
+    }
+
+    /// Fallback release detector for when Secure Event Input (password fields, secure
+    /// terminals) or a window-server hiccup swallows Carbon's `kEventHotKeyReleased`.
+    /// Only triggers once the physical key has been observed down (or Secure Event Input is
+    /// active) and then stays up for two consecutive polls, so it never cuts off a real hold.
+    private func startReleaseWatchdog() {
+        releaseWatchdog?.cancel()
+        let keyCode = CGKeyCode(shortcut.keyCode)
+        var sawDown = CGEventSource.keyState(.combinedSessionState, key: keyCode)
+        var consecutiveUp = 0
+        releaseWatchdog = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(150))
+                guard let self, !Task.isCancelled, self.isHeld else { return }
+                if CGEventSource.keyState(.combinedSessionState, key: keyCode) {
+                    sawDown = true
+                    consecutiveUp = 0
+                } else {
+                    consecutiveUp += 1
+                    if (sawDown && consecutiveUp >= 2) || (IsSecureEventInputEnabled() && consecutiveUp >= 2) {
+                        Self.log.notice("hotkey release missed (physical key up); synthesizing release")
+                        self.releaseHold()
+                        self.onRelease?()
+                        return
+                    }
+                }
+            }
+        }
     }
 
     private func installHandlerIfNeeded() {
@@ -223,19 +259,19 @@ final class HotkeyManager {
         case (Self.mainID, true):
             // Key repeat can re-send "pressed" while held; act on the first only.
             guard !isHeld else { return }
+            // Only enter held state and hijack Esc/⌫ if the controller accepted the press.
+            guard onPress?() == true else { return }
             isHeld = true
             updateCancelKeys()
-            onPress?()
+            startReleaseWatchdog()
         case (Self.mainID, false):
             guard isHeld else { return }
-            isHeld = false
-            updateCancelKeys()
+            releaseHold()
             onRelease?()
         case (Self.cancelID, true):
             guard isHeld else { return }
             // The main key is still physically down; ignore its release.
-            isHeld = false
-            updateCancelKeys()
+            releaseHold()
             onCancel?()
         case (Self.restartID, true):
             guard isHeld else { return }

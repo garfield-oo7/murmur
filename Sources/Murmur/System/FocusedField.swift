@@ -13,8 +13,10 @@ nonisolated enum FocusedField {
         let subrole: WriteSafety.Subrole
     }
 
+    private static let axTimeout: Float = 0.2
+
     /// Reads the focused element of the app with `pid` and its subrole. Each read waits at
-    /// most 0.25 s, so run it off the main actor. Nil with secure input on or no focused element.
+    /// most 0.2 s, so run it off the main actor. Nil with secure input on or no focused element.
     ///
     /// Electron apps (T3 Code, Slack) build their accessibility tree only for assistive
     /// apps, and Firefox reports only its window. With `asksForTree`, an Electron app that
@@ -26,7 +28,7 @@ nonisolated enum FocusedField {
             return nil
         }
         let app = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(app, 0.25)
+        AXUIElementSetMessagingTimeout(app, axTimeout)
         if asksForTree { enhanceFirefox(app, pid: pid) }
         var focused: CFTypeRef?
         let focusedResult = AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &focused)
@@ -39,7 +41,7 @@ nonisolated enum FocusedField {
             return nil
         }
         let element = focused as! AXUIElement
-        AXUIElementSetMessagingTimeout(element, 0.25)
+        AXUIElementSetMessagingTimeout(element, axTimeout)
         var value: CFTypeRef?
         let subrole = WriteSafety.Subrole(AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &value),
                                           subrole: value as? String)

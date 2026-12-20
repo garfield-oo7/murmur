@@ -47,8 +47,15 @@ final class DictationController {
         pill = FlowPill(meter: meter)
     }
 
+    private struct PendingPress {
+        let modifiers: CGEventFlags
+        let app: NSRunningApplication?
+    }
+
     @ObservationIgnored private var session: DictationSession?
     @ObservationIgnored private var startTask: Task<Bool, Never>?
+    @ObservationIgnored private var teardownTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingPress: PendingPress?
     @ObservationIgnored private var pressedAt = ContinuousClock.now
     /// Between ⌫ and the new recording starting.
     @ObservationIgnored private var isRestarting = false
@@ -71,16 +78,31 @@ final class DictationController {
 
     // MARK: Hotkey events
 
-    func keyDown(holding modifiers: CGEventFlags = []) {
-        guard state == .idle else { return } // ignore presses while finalizing
+    /// Returns true if the press started a session or was queued for immediate start once
+    /// finalization completes; false if rejected (so the hotkey manager doesn't enter held state).
+    @discardableResult
+    func keyDown(holding modifiers: CGEventFlags = []) -> Bool {
         guard testAudio != nil || AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
             fail(.microphoneNotAllowed)
-            return
+            return false
         }
-        keyIsDown = true
-        hotkeyModifiers = modifiers
-        targetApp = NSWorkspace.shared.frontmostApplication
-        startSession()
+        switch state {
+        case .idle:
+            pendingPress = nil
+            keyIsDown = true
+            hotkeyModifiers = modifiers
+            targetApp = NSWorkspace.shared.frontmostApplication
+            startSession()
+            return true
+        case .finalizing:
+            // Rapid chained press during finalization: queue it so it starts as soon as
+            // the current dictation finishes instead of getting silently dropped.
+            keyIsDown = true
+            pendingPress = PendingPress(modifiers: modifiers, app: NSWorkspace.shared.frontmostApplication)
+            return true
+        case .starting, .listening:
+            return false
+        }
     }
 
     /// ⌫ while holding: throw away what's been said and start a new recording.
@@ -91,14 +113,20 @@ final class DictationController {
         session = nil
         pill.listening() // bars wait for the new mic start
         focusTask?.cancel()
+        let prevTeardown = teardownTask
         let oldStart = startTask
         let oldTyper = typer
         typer = nil
-        Task {
+        let task = Task {
+            await prevTeardown?.value
             // The words typed so far go before the new recording types any.
             await oldTyper?.erase()
             _ = await oldStart?.value
             await old.cancel()
+        }
+        teardownTask = task
+        Task {
+            await task.value
             self.isRestarting = false
             guard self.keyIsDown else {
                 // Released or cancelled while restarting: nothing was said since ⌫.
@@ -140,7 +168,11 @@ final class DictationController {
             Sound.start.play()
             self.pill.micLive()
         }
+        let prevTeardown = teardownTask
         startTask = Task {
+            // Wait for any previous session's mic/typer teardown so rapid re-presses never race it.
+            await prevTeardown?.value
+            guard self.session === session else { return false }
             do {
                 try await session.start()
             } catch {
@@ -159,6 +191,10 @@ final class DictationController {
 
     func keyUp() {
         keyIsDown = false
+        if pendingPress != nil {
+            pendingPress = nil
+            return
+        }
         guard !isRestarting else { return }
         guard state == .starting || state == .listening, let session else { return }
         let releasedAt = ContinuousClock.now
@@ -171,7 +207,6 @@ final class DictationController {
         state = .finalizing
         pill.transcribing()
         let startTask = self.startTask
-        let pressedAt = self.pressedAt
         let typer = self.typer
         Task {
             guard await startTask?.value == true, self.session === session else { return }
@@ -185,6 +220,7 @@ final class DictationController {
             } catch {
                 Self.log.error("finish failed: \(error, privacy: .public)")
                 record("", .failed, error.localizedDescription)
+                await session.cancel()
                 guard self.session === session else { return }
                 if let error = error as? DictationError { self.fail(error) } else { self.fail(message: error.localizedDescription) }
                 self.reset()
@@ -198,30 +234,41 @@ final class DictationController {
                 if self.logsTranscripts { Self.log.notice("transcript: \(text, privacy: .public)") }
             }
             do {
+                var didInsert = false
+                var failureMessage: String?
                 switch await typer?.finish(with: text) ?? .nothingTyped {
                 case .written:
                     Self.log.notice("live words turned into the final text, key-up→done \(ms(.now - releasedAt), privacy: .public)")
-                    if !text.isEmpty { record(text, .inserted, nil) }
-                    await self.logLanded(text)
-                case .leftAsIs(let reason):
                     if !text.isEmpty {
-                        record(text, .notInserted, "The field changed while you spoke (\(reason)), so Murmur left the words as they were.")
+                        record(text, .inserted, nil)
+                        didInsert = true
                     }
-                    await self.logLanded(text)
+                    await self.logLanded(text, pid: app?.processIdentifier)
+                case .leftAsIs(let reason):
+                    let message = "The field changed while you spoke (\(reason)), so Murmur left the words as they were. The text is in Murmur's menu."
+                    if !text.isEmpty {
+                        record(text, .notInserted, message)
+                    }
+                    failureMessage = message
+                    await self.logLanded(text, pid: app?.processIdentifier)
                 case .nothingTyped where !text.isEmpty && self.insertsText:
                     try await self.insert(text, releasedAt: releasedAt)
                     record(text, .inserted, nil)
-                    await self.logLanded(text)
+                    didInsert = true
+                    await self.logLanded(text, pid: app?.processIdentifier)
                 case .nothingTyped:
                     if !text.isEmpty { record(text, .notInserted, nil) }
                 }
                 if self.session === session {
-                    self.pill.finished()
-                    self.reset()
-                    // Pop once the clipboard holds what the user had copied again, unless the
-                    // next dictation has started by then.
-                    await TextInserter.clipboardRestored()
-                    if self.pressedAt == pressedAt { Sound.stop.play() }
+                    if let failureMessage {
+                        // Never play happy "Pop" when text did not land; warn immediately.
+                        self.fail(message: failureMessage)
+                        self.reset()
+                    } else {
+                        if didInsert { Sound.stop.play() }
+                        self.pill.finished()
+                        self.reset()
+                    }
                 }
             } catch {
                 record(text, .notInserted, error.localizedDescription)
@@ -230,8 +277,8 @@ final class DictationController {
                     self.reset()
                 }
             }
-            // Pick up vocabulary edits for next time (no-op if unchanged).
-            if TranscriptionEngine.Kind.current == .dictation {
+            // Pick up vocabulary edits for next time (no-op if unchanged and still idle).
+            if self.state == .idle, TranscriptionEngine.Kind.current == .dictation {
                 await self.recognizer.prepare(vocabulary: .load())
             }
         }
@@ -240,15 +287,25 @@ final class DictationController {
     /// Esc while holding (or a too-short tap): throw the recording away.
     func cancel(quietly: Bool = false) {
         keyIsDown = false
+        if pendingPress != nil {
+            pendingPress = nil
+            if !quietly {
+                Sound.cancel.play()
+                pill.cancelled()
+            }
+            return
+        }
         if isRestarting {
             Sound.cancel.play()
             pill.cancelled()
             return
         }
         guard let session, state != .idle else { return }
+        let oldTyper = typer
+        let oldStart = startTask
+        let prevTeardown = teardownTask
+        typer = nil
         reset()
-        let typer = self.typer
-        Task { await typer?.erase() }
         if quietly {
             pill.finished()
         } else {
@@ -256,9 +313,10 @@ final class DictationController {
             Sound.cancel.play()
             pill.cancelled()
         }
-        let startTask = self.startTask
-        Task {
-            _ = await startTask?.value
+        teardownTask = Task {
+            await prevTeardown?.value
+            await oldTyper?.erase()
+            _ = await oldStart?.value
             await session.cancel()
         }
     }
@@ -295,10 +353,11 @@ final class DictationController {
     }
 
     /// Self-test: whether the focused field ends with the text, once.
-    private func logLanded(_ text: String) async {
+    private func logLanded(_ text: String, pid: pid_t?) async {
         guard logsTranscripts else { return }
         try? await Task.sleep(for: .milliseconds(500))
-        let landed = TextInserter.focusedTextForTesting()
+        let landed = await TextInserter.focusedTextForTesting(
+            pid: pid ?? NSWorkspace.shared.frontmostApplication?.processIdentifier)
         let typed = LiveEdit.typeable(text)
         let matched = landed.map { $0.hasSuffix(typed) && $0.components(separatedBy: typed).count == 2 } ?? false
         Self.log.notice("focused text after insert (matched: \(matched ? "yes" : "no", privacy: .public)): \(landed ?? "(unreadable)", privacy: .public)")
@@ -315,8 +374,15 @@ final class DictationController {
 
     private func reset() {
         session = nil
+        typer = nil
         state = .idle
         focusTask?.cancel()
+        if let pending = pendingPress, keyIsDown {
+            pendingPress = nil
+            hotkeyModifiers = pending.modifiers
+            targetApp = NSWorkspace.shared.frontmostApplication ?? pending.app
+            startSession()
+        }
     }
 
     private func fail(_ error: DictationError) {

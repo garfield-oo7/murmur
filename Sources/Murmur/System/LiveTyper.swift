@@ -27,10 +27,12 @@ final class LiveTyper {
     private struct Placed {
         /// The frontmost app at the first write.
         let pid: pid_t?
-        let field: TextInserter.Field
+        var field: TextInserter.Field
         /// A space before the words, decided at the first write.
         let space: String
         var typed: String
+        /// UTF-16 caret offset where Murmur's typed span begins, when the app exposes it.
+        var anchor: Int?
     }
 
     /// How the release ended.
@@ -51,7 +53,7 @@ final class LiveTyper {
     /// The newest words not yet written; later ones replace them.
     private var wanted: String?
     private var queue: Task<Void, Never>?
-    private let source = CGEventSource(stateID: .privateState)
+    private let source = TextInserter.makePrivateSource()
     private static let log = Logger(subsystem: "io.github.garfield-oo7.Murmur", category: "live")
 
     /// `suspendCancelKeys`: turns the ⌫ and Esc hotkeys off (true) and back on around Murmur's own ⌫.
@@ -84,11 +86,12 @@ final class LiveTyper {
         stopLive()
         await enqueue {
             guard let placed = self.placed, !placed.typed.isEmpty else { return }
-            if let reason = await self.refusalAfterRetries(placed) {
+            if let reason = await self.refusalAfterRetries() {
                 Self.log.notice("not erasing: \(reason, privacy: .public)")
                 return
             }
-            await self.apply(LiveEdit.Edit(deleting: placed.typed.count, typing: ""))
+            guard let current = self.placed, !current.typed.isEmpty else { return }
+            _ = await self.apply(LiveEdit.Edit(deleting: current.typed.count, typing: ""))
         }.value
     }
 
@@ -109,7 +112,7 @@ final class LiveTyper {
 
     private func write(_ text: String) async {
         guard live else { return }
-        guard let placed else {
+        guard placed != nil else {
             guard !text.isEmpty else { return }
             let target: TextInserter.Target
             do {
@@ -124,26 +127,33 @@ final class LiveTyper {
             // An app that names no field yet (an Electron app still building its accessibility
             // tree) gets nothing: the next words check again, and the release inserts as usual.
             guard let field = target.field else { return }
+            let anchor = await Task.detached { TextInserter.caretLocation(in: field) }.value
+            guard live else { return }
             self.placed = Placed(pid: target.pid, field: field, space: String(target.text.dropLast(text.count)),
-                                 typed: "")
-            await apply(LiveEdit.edit(from: "", to: target.text))
+                                 typed: "", anchor: anchor)
+            _ = await apply(LiveEdit.edit(from: "", to: target.text))
             return
         }
         var text = text
         while true {
-            let edit = LiveEdit.edit(from: placed.typed, to: text.isEmpty ? "" : placed.space + text)
-            guard !edit.isEmpty else { return }
-            switch await refusal(placed, checkingCaret: false) {
+            guard let current = placed else { return }
+            let target = text.isEmpty ? "" : current.space + text
+            let planned = LiveEdit.reconcileEdit(from: current.typed, to: target)
+            guard !planned.isEmpty else { return }
+            switch await refusal(current, checkingCaret: planned.deleting > 0) {
             case nil:
-                guard live else { return }
-                await apply(edit)
+                guard live, let updated = placed else { return }
+                let updatedTarget = text.isEmpty ? "" : updated.space + text
+                let edit = LiveEdit.reconcileEdit(from: updated.typed, to: updatedTarget)
+                guard !edit.isEmpty else { return }
+                _ = await apply(edit)
                 return
             case .refused(let reason):
                 live = false
                 Self.log.notice("stopped typing live: \(reason, privacy: .public)")
                 return
             case .noAnswer:
-                // A slow app (T3 times out a read now and then): keep typing once it answers.
+                // A slow app (T3 times out a read or regenerates DOM now and then): keep typing once it answers.
                 try? await Task.sleep(for: Self.retryDelay)
                 guard live else { return }
                 if let newer = wanted {
@@ -156,13 +166,14 @@ final class LiveTyper {
 
     private func reconcile(to text: String) async -> Ending {
         guard let placed, !placed.typed.isEmpty else { return .nothingTyped }
-        if let reason = await refusalAfterRetries(placed) {
+        if let reason = await refusalAfterRetries() {
             Self.log.notice("left the live words as they are: \(reason, privacy: .public)")
             return .leftAsIs(reason)
         }
-        let target = text.isEmpty ? "" : placed.space + text
-        await apply(LiveEdit.edit(from: placed.typed, to: target))
-        return self.placed?.typed == target ? .written : .leftAsIs("secure input came on")
+        guard let current = self.placed, !current.typed.isEmpty else { return .nothingTyped }
+        let target = text.isEmpty ? "" : current.space + text
+        let completed = await apply(LiveEdit.reconcileEdit(from: current.typed, to: target))
+        return completed ? .written : .leftAsIs("secure input came on")
     }
 
     private enum Refusal {
@@ -174,8 +185,9 @@ final class LiveTyper {
     private static let retryDelay: Duration = .milliseconds(250)
 
     /// `refusal` with the caret checked, asking again a few times while the app doesn't answer.
-    private func refusalAfterRetries(_ placed: Placed) async -> String? {
+    private func refusalAfterRetries() async -> String? {
         for _ in 0..<4 {
+            guard let placed else { return "no active field" }
             switch await refusal(placed, checkingCaret: true) {
             case nil: return nil
             case .refused(let reason): return reason
@@ -186,54 +198,151 @@ final class LiveTyper {
     }
 
     /// Why the field may not be written now, nil if it may: the field of the first write must
-    /// still have focus in the frontmost app, with secure input off, and with `checkingCaret`,
-    /// where the field says, the caret right after what Murmur typed.
+    /// still have focus in the frontmost app (or have regenerated inside the same app with
+    /// Murmur's typed text still right before the caret), with secure input off, and with
+    /// `checkingCaret`, where the field says, the caret right after what Murmur typed.
     private func refusal(_ placed: Placed, checkingCaret: Bool) async -> Refusal? {
-        let (field, pid, typed) = (placed.field, placed.pid, placed.typed)
-        var (now, follows) = await Task.detached {
-            (TextInserter.recheck(field, pid: pid), checkingCaret ? TextInserter.caretFollows(typed, in: field) : nil)
+        let (field, pid, typed, anchor) = (placed.field, placed.pid, placed.typed, placed.anchor)
+        var (now, match) = await Task.detached { () -> (WriteSafety.Reads<TextInserter.Field>, TextInserter.CaretMatch??) in
+            let now = TextInserter.recheck(field, pid: pid)
+            let match: TextInserter.CaretMatch?? = if checkingCaret, now.element == field {
+                TextInserter.matchedTextBeforeCaret(typed, anchor: anchor, in: field)
+            } else {
+                nil
+            }
+            return (now, match)
         }.value
-        if follows == false {
+        if case .some(nil) = match {
             // An app's accessibility text may lag the last keys typed: read once more.
             try? await Task.sleep(for: .milliseconds(120))
-            follows = await Task.detached { TextInserter.caretFollows(typed, in: field) }.value
+            match = await Task.detached {
+                TextInserter.matchedTextBeforeCaret(typed, anchor: anchor, in: field)
+            }.value
         }
         if IsSecureEventInputEnabled() { return .refused("secure input is on") }
         if NSWorkspace.shared.frontmostApplication?.processIdentifier != pid { return .refused("another app is in front") }
         switch now {
-        case .noElement(.cannotComplete): return .noAnswer
-        case .element(let element, .failed(.cannotComplete)) where element == field: return .noAnswer
-        default: break
+        case .noElement(.cannotComplete), .noElement(.invalidUIElement):
+            return .noAnswer
+        case .element(let element, .failed(.cannotComplete)) where element == field:
+            return .noAnswer
+        case .element(let element, .failed(.invalidUIElement)) where element == field:
+            return .noAnswer
+        default:
+            break
         }
         if !WriteSafety.mayKeepTyping(into: field, now: now) {
+            if case .element(let candidate, _) = now, candidate != field, candidate.pid == field.pid, !typed.isEmpty {
+                return await tryRebind(from: field, to: candidate, pid: pid, typed: typed, originalNow: now)
+            }
             return .refused("focus moved (\(TextInserter.describe(now)), same element: \(now.element == field))")
         }
-        if follows == false { return .refused("the text before the caret is not what Murmur typed") }
+        switch match {
+        case .some(.some(let matched)):
+            self.placed?.typed = matched.text
+            self.placed?.anchor = matched.anchor
+        case .some(nil):
+            return .refused("the text before the caret is not what Murmur typed")
+        case nil:
+            break
+        }
         return nil
     }
 
-    /// Posts the edit, keeping `placed.typed` exact after every step. Stops before a chunk
-    /// when secure input has come on.
-    private func apply(_ edit: LiveEdit.Edit) async {
-        guard placed != nil, !edit.isEmpty else { return }
+    /// Handles Electron/Chromium regenerating its composer AX element in the same process:
+    /// reads the new element's own subrole, verifies Murmur's typed text is still right before
+    /// its caret, and checks focus last. Re-binds `placed.field` only when `WriteSafety.mayRebind`
+    /// approves (preserving every password-field guarantee).
+    private func tryRebind(
+        from previous: TextInserter.Field,
+        to candidate: TextInserter.Field,
+        pid: pid_t?,
+        typed: String,
+        originalNow: WriteSafety.Reads<TextInserter.Field>
+    ) async -> Refusal? {
+        var (candidateSubrole, match) = await Task.detached { () -> (WriteSafety.Subrole, TextInserter.CaretMatch??) in
+            let subrole = TextInserter.subrole(of: candidate)
+            let match = TextInserter.matchedTextBeforeCaret(typed, anchor: nil, in: candidate)
+            return (subrole, match)
+        }.value
+        if case .some(nil) = match {
+            try? await Task.sleep(for: .milliseconds(120))
+            match = await Task.detached {
+                TextInserter.matchedTextBeforeCaret(typed, anchor: nil, in: candidate)
+            }.value
+        }
+        let confirmed = await Task.detached {
+            pid.map(TextInserter.focused(pid:)) ?? .noElement(.noValue)
+        }.value
+
+        evidence.record(candidateSubrole, about: candidate)
+        if IsSecureEventInputEnabled() { return .refused("secure input is on") }
+        if NSWorkspace.shared.frontmostApplication?.processIdentifier != pid { return .refused("another app is in front") }
+        if candidateSubrole == .failed(.cannotComplete) || candidateSubrole == .failed(.invalidUIElement) {
+            return .noAnswer
+        }
+        if case .noElement(let error) = confirmed, error == .cannotComplete || error == .invalidUIElement {
+            return .noAnswer
+        }
+        if case .some(.some(let matched)) = match,
+           confirmed == .element(candidate),
+           WriteSafety.mayRebind(
+               from: previous,
+               to: candidate,
+               sameApp: candidate.pid == previous.pid,
+               subrole: candidateSubrole,
+               evidence: evidence,
+               textBeforeCaretMatches: true
+           ) {
+            self.placed?.field = candidate
+            self.placed?.typed = matched.text
+            self.placed?.anchor = matched.anchor
+            Self.log.notice("rebound live field in pid \(candidate.pid, privacy: .public) after AX element change")
+            return nil
+        }
+        return .refused("focus moved (\(TextInserter.describe(originalNow)), same element: \(originalNow.element == previous))")
+    }
+
+    /// Posts the edit, keeping `placed.typed` exact after every step. Stops before a step
+    /// when secure input has come on. Returns true if the entire edit was posted.
+    private func apply(_ edit: LiveEdit.Edit) async -> Bool {
+        guard placed != nil, !edit.isEmpty else { return true }
+        var suspended = false
+        defer {
+            if suspended { suspendCancelKeys(false) }
+        }
         if edit.deleting > 0 {
-            guard !IsSecureEventInputEnabled() else { return }
+            guard !IsSecureEventInputEnabled() else { return false }
             // ⌫ is a hotkey while the shortcut is held: off, or it would start over instead of deleting.
             suspendCancelKeys(true)
-            for _ in 0..<edit.deleting { TextInserter.postKey(CGKeyCode(kVK_Delete), flags: []) }
-            placed?.typed.removeLast(edit.deleting)
+            suspended = true
+            for i in 0..<edit.deleting {
+                guard !IsSecureEventInputEnabled() else { return false }
+                TextInserter.postKey(CGKeyCode(kVK_Delete), flags: [], source: source)
+                if placed?.typed.isEmpty == false { placed?.typed.removeLast() }
+                if i + 1 < edit.deleting {
+                    try? await Task.sleep(for: .milliseconds(2))
+                }
+            }
+            if !edit.typing.isEmpty {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
         }
+        var completed = true
         for chunk in Self.chunks(of: edit.typing) {
-            guard !IsSecureEventInputEnabled() else { break }
+            guard !IsSecureEventInputEnabled() else {
+                completed = false
+                break
+            }
             TextInserter.postText(Array(chunk.utf16), source: source)
             placed?.typed += chunk
             try? await Task.sleep(for: .milliseconds(5))
         }
-        if edit.deleting > 0 {
+        if suspended {
             // The window server may route the last ⌫ after posting returns.
             try? await Task.sleep(for: .milliseconds(80))
-            suspendCancelKeys(false)
         }
+        return completed
     }
 
     /// Up to 20 UTF-16 units each (some apps truncate longer strings per event), never

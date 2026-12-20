@@ -177,6 +177,32 @@ public enum WriteSafety {
         }
     }
 
+    /// Whether live typing may re-bind from `previous` to a regenerated `replacement` element
+    /// in the same app (e.g. Electron/Chromium rebuilding its composer AX node while text
+    /// grows), instead of abandoning the dictation.
+    ///
+    /// Preserves all password-field guarantees:
+    /// - Must stay in the same app (`sameApp`) with a distinct replacement element.
+    /// - `textBeforeCaretMatches` must be true (proving the new element holds Murmur's typed
+    ///   text right before the caret, distinguishing DOM re-renders from real focus jumps).
+    /// - No field seen in this dictation may currently be known as a password field.
+    /// - `replacement`'s own subrole must not be `.secure` and must not have timed out.
+    public static func mayRebind<Element: Equatable>(
+        from previous: Element,
+        to replacement: Element,
+        sameApp: Bool,
+        subrole: Subrole,
+        evidence: Evidence<Element>,
+        textBeforeCaretMatches: Bool
+    ) -> Bool {
+        guard sameApp, replacement != previous, textBeforeCaretMatches else { return false }
+        guard !evidence.anySecure else { return false }
+        if case .secure = subrole { return false }
+        if case .failed(let error) = subrole, !answered(error) { return false }
+        if evidence.secure(replacement) == true { return false }
+        return true
+    }
+
     public enum ClipboardStep: Equatable, Sendable {
         case write
         /// Something was copied since the snapshot: take a new one and check again.
