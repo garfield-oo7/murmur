@@ -247,7 +247,7 @@ final class DictationSession {
                 previewCollector?.cancel()
                 previewCollector = nil
                 self.previewAnalyzer = nil
-                await previewAnalyzer.cancelAndFinishNow()
+                await Self.cancelAnalyzers([previewAnalyzer])
             }
         } else {
             try await analyzer.start(inputSequence: source.pipe.stream)
@@ -273,7 +273,7 @@ final class DictationSession {
                 try await previewAnalyzer.prepareToAnalyze(in: format)
                 return previewAnalyzer
             } catch {
-                await previewAnalyzer.cancelAndFinishNow()
+                await Self.cancelAnalyzers([previewAnalyzer])
                 return nil
             }
         }()
@@ -284,9 +284,8 @@ final class DictationSession {
             try await hinglishPrep
         } catch {
             // The caller never gets these, so `cancel()` can't reach them.
-            await analyzer.cancelAndFinishNow()
-            await hinglishAnalyzer?.cancelAndFinishNow()
-            await readyPreview?.cancelAndFinishNow()
+            let stale = [analyzer, hinglishAnalyzer, readyPreview].compactMap { $0 }
+            await Self.cancelAnalyzers(stale)
             throw error
         }
         return (analyzer, readyPreview, hinglishAnalyzer, ContinuousClock.now - t)
@@ -469,18 +468,21 @@ final class DictationSession {
         previewAnalyzer = nil
         analyzer = nil
         hinglishAnalyzer = nil
-        if !analyzers.isEmpty {
-            let tasks = analyzers.map { analyzer in
-                Task { await analyzer.cancelAndFinishNow() }
-            }
-            let teardown = Task<Void, any Error> {
-                for task in tasks { await task.value }
-            }
-            if (try? await Self.value(of: teardown, within: Self.cancelLimit)) == nil {
-                Self.log.error("analyzer cancel timed out")
-                teardown.cancel()
-                for task in tasks { task.cancel() }
-            }
+        await Self.cancelAnalyzers(analyzers)
+    }
+
+    private static func cancelAnalyzers(_ analyzers: [SpeechAnalyzer]) async {
+        guard !analyzers.isEmpty else { return }
+        let tasks = analyzers.map { analyzer in
+            Task { await analyzer.cancelAndFinishNow() }
+        }
+        let teardown = Task<Void, any Error> {
+            for task in tasks { await task.value }
+        }
+        if (try? await Self.value(of: teardown, within: Self.cancelLimit)) == nil {
+            Self.log.error("analyzer cancel timed out")
+            teardown.cancel()
+            for task in tasks { task.cancel() }
         }
     }
 

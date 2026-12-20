@@ -55,6 +55,7 @@ final class DictationController {
     @ObservationIgnored private var session: DictationSession?
     @ObservationIgnored private var startTask: Task<Bool, Never>?
     @ObservationIgnored private var teardownTask: Task<Void, Never>?
+    @ObservationIgnored private var teardownTyper: LiveTyper?
     @ObservationIgnored private var pendingPress: PendingPress?
     @ObservationIgnored private var pressedAt = ContinuousClock.now
     /// Between ⌫ and the new recording starting.
@@ -156,6 +157,19 @@ final class DictationController {
         }
     }
 
+    private func awaitPreviousTeardown(_ task: Task<Void, Never>?) async {
+        let oldTyper = teardownTyper
+        await Self.awaitBounded(task)
+        if let task, task.isCancelled {
+            // Timed out or cancelled: ensure the old typer can never post another keystroke.
+            oldTyper?.abort()
+        }
+        if teardownTask == task {
+            teardownTask = nil
+            teardownTyper = nil
+        }
+    }
+
     /// ⌫ while holding: throw away what's been said and start a new recording.
     func restart() {
         guard state == .starting || state == .listening, let old = session, !isRestarting else { return }
@@ -165,20 +179,26 @@ final class DictationController {
         pill.listening() // bars wait for the new mic start
         focusTask?.cancel()
         let prevTeardown = teardownTask
+        let prevTeardownTyper = teardownTyper
         let oldStart = startTask
         let oldTyper = typer
         typer = nil
+        teardownTyper = oldTyper
         let task = Task {
             await Self.awaitBounded(prevTeardown)
+            if prevTeardown?.isCancelled == true { prevTeardownTyper?.abort() }
+            // Stop capture independently of erasing live text so a long erase never keeps the mic open.
+            async let stopAudio: Void = {
+                _ = await oldStart?.value
+                await old.cancel()
+            }()
             // The words typed so far go before the new recording types any.
             await oldTyper?.erase()
-            _ = await oldStart?.value
-            await old.cancel()
+            await stopAudio
         }
         teardownTask = task
         Task {
-            await Self.awaitBounded(task)
-            if self.teardownTask == task { self.teardownTask = nil }
+            await self.awaitPreviousTeardown(task)
             self.isRestarting = false
             guard self.keyIsDown else {
                 // Released or cancelled while restarting: nothing was said since ⌫.
@@ -223,8 +243,7 @@ final class DictationController {
         let prevTeardown = teardownTask
         startTask = Task {
             // Wait for any previous session's mic/typer teardown so rapid re-presses never race it.
-            await Self.awaitBounded(prevTeardown)
-            if self.teardownTask == prevTeardown { self.teardownTask = nil }
+            await self.awaitPreviousTeardown(prevTeardown)
             guard self.session === session else { return false }
             do {
                 try await session.start()
@@ -357,6 +376,7 @@ final class DictationController {
         let oldTyper = typer
         let oldStart = startTask
         let prevTeardown = teardownTask
+        let prevTeardownTyper = teardownTyper
         typer = nil
         reset()
         if quietly {
@@ -366,11 +386,17 @@ final class DictationController {
             Sound.cancel.play()
             pill.cancelled()
         }
+        teardownTyper = oldTyper
         teardownTask = Task {
             await Self.awaitBounded(prevTeardown)
+            if prevTeardown?.isCancelled == true { prevTeardownTyper?.abort() }
+            // Stop capture independently of erase so a long erase never leaves the mic running.
+            async let stopAudio: Void = {
+                _ = await oldStart?.value
+                await session.cancel()
+            }()
             await oldTyper?.erase()
-            _ = await oldStart?.value
-            await session.cancel()
+            await stopAudio
         }
     }
 

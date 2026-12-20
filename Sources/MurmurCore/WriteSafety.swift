@@ -68,7 +68,7 @@ public enum WriteSafety {
         }
 
         /// Whether any field's newest answer says it is a password field.
-        var anySecure: Bool { answers.contains { $0.secure } }
+        public var anySecure: Bool { answers.contains { $0.secure } }
     }
 
     public enum Decision: Equatable, Sendable {

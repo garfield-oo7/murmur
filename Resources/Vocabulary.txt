@@ -485,5 +485,5 @@ inference engineering | !influence engineering
 GitHub | !KitHub
 Postgres | postpress
 swarm | ?swamp [slash board thread agent agents T3]
-thread | ?threat [T3 subagent subagents Claude Codex Spotify chat]
+thread | ?threat [T3 subagent subagents Claude Codex Spotify]
 threads | ?threats [open settle stop T3 Claude]

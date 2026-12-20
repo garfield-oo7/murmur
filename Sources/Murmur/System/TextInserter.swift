@@ -419,7 +419,8 @@ enum TextInserter {
         guard AXValueGetValue(rangeValue as! AXValue, .cfRange, &selection) else { return nil }
         guard selection.length == 0 else { return .some(nil) }
         if typed.isEmpty { return .some(.some(CaretMatch(text: "", anchor: selection.location))) }
-        guard selection.location > 0 else { return .some(nil) }
+        let minPossibleUTF16 = Self.minimumFoldedUTF16Length(of: typed)
+        guard selection.location >= minPossibleUTF16 else { return .some(nil) }
 
         let windowStart = max(0, selection.location - (typed.utf16.count + 32))
         let readStart: Int
@@ -451,6 +452,28 @@ enum TextInserter {
             return .some(nil)
         }
         return .some(.some(CaretMatch(text: matched, anchor: max(0, selection.location - matched.utf16.count))))
+    }
+
+    /// Lower bound on the UTF-16 length that `typed` could occupy in a field after smart
+    /// punctuation compression (`...` -> `…`, `--` -> `—`), leading-space trim, and at most one
+    /// dropped interior apostrophe/quote. A caret located before this offset cannot possibly
+    /// follow `typed`, even if the subsequent AX substring read fails.
+    nonisolated private static func minimumFoldedUTF16Length(of typed: String) -> Int {
+        var shrink = 1 // at most one dropped interior apostrophe/quote
+        if typed.hasPrefix(" ") { shrink += 1 }
+        var i = typed.startIndex
+        while i < typed.endIndex {
+            if typed[i...].hasPrefix("...") {
+                shrink += 2
+                i = typed.index(i, offsetBy: 3)
+            } else if typed[i...].hasPrefix("--") {
+                shrink += 1
+                i = typed.index(i, offsetBy: 2)
+            } else {
+                i = typed.index(after: i)
+            }
+        }
+        return max(1, typed.utf16.count - shrink)
     }
 
     /// Whether the text right before the caret in `field` is `typed`, with nothing selected.

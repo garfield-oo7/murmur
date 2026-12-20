@@ -220,13 +220,18 @@ final class HotkeyManager {
         releaseWatchdog = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(150))
-                guard let self, !Task.isCancelled, self.isHeld else { return }
+                guard let self, !Task.isCancelled, self.isHeld || self.ignoredHold else { return }
                 if CGEventSource.keyState(.combinedSessionState, key: keyCode) {
                     sawDown = true
                     consecutiveUp = 0
                 } else {
                     consecutiveUp += 1
                     if sawDown && consecutiveUp >= 2 {
+                        if self.ignoredHold {
+                            self.ignoredHold = false
+                            self.releaseWatchdog = nil
+                            return
+                        }
                         Self.log.notice("hotkey release missed (physical key up); synthesizing release")
                         self.releaseHold()
                         self.onRelease?()
@@ -270,6 +275,7 @@ final class HotkeyManager {
             // Only enter held state and hijack Esc/⌫ if the controller accepted the press.
             guard onPress?() == true else {
                 ignoredHold = true
+                startReleaseWatchdog()
                 return
             }
             isHeld = true
@@ -278,6 +284,8 @@ final class HotkeyManager {
         case (Self.mainID, false):
             if ignoredHold {
                 ignoredHold = false
+                releaseWatchdog?.cancel()
+                releaseWatchdog = nil
                 return
             }
             guard isHeld else { return }

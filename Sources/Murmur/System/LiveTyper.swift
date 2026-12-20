@@ -51,6 +51,10 @@ final class LiveTyper {
     private var placed: Placed?
     /// Live words may still be written. Off after a failed check, at release and at Esc.
     private var live = true
+    /// Hard stop after teardown timeout or cancellation: never post another keystroke.
+    private var aborted = false
+    /// Preserved if a live edit aborted mid-dictation (even if deletes emptied `placed.typed`).
+    private var abortReason: String?
     /// The newest words not yet written; later ones replace them.
     private var wanted: String?
     private var queue: Task<Void, Never>?
@@ -97,6 +101,13 @@ final class LiveTyper {
     }
 
     // MARK: Writing
+
+    /// Hard-stops any in-flight or queued deletes/typing so a timed-out teardown can never
+    /// post keystrokes after a new session starts.
+    func abort() {
+        aborted = true
+        stopLive()
+    }
 
     private func stopLive() {
         live = false
@@ -168,6 +179,7 @@ final class LiveTyper {
                                  typed: "", anchor: anchor)
             if let reason = await apply(LiveEdit.edit(from: "", to: target.text)) {
                 live = false
+                abortReason = abortReason ?? reason
                 Self.log.notice("stopped typing live: \(reason, privacy: .public)")
             }
             return
@@ -186,11 +198,13 @@ final class LiveTyper {
                 guard !edit.isEmpty else { return }
                 if let reason = await apply(edit) {
                     live = false
+                    abortReason = abortReason ?? reason
                     Self.log.notice("stopped typing live: \(reason, privacy: .public)")
                 }
                 return
             case .refused(let reason):
                 live = false
+                abortReason = abortReason ?? reason
                 Self.log.notice("stopped typing live: \(reason, privacy: .public)")
                 return
             case .noAnswer:
@@ -206,17 +220,27 @@ final class LiveTyper {
     }
 
     private func reconcile(to text: String) async -> Ending {
-        guard let placed, !placed.typed.isEmpty else { return .nothingTyped }
-        if let reason = await refusalAfterRetries() {
+        if let placed, !placed.typed.isEmpty {
+            if let reason = await refusalAfterRetries() {
+                Self.log.notice("left the live words as they are: \(reason, privacy: .public)")
+                return .leftAsIs(reason)
+            }
+            guard let current = self.placed, !current.typed.isEmpty else {
+                if let reason = abortReason { return .leftAsIs(reason) }
+                return .nothingTyped
+            }
+            let target = text.isEmpty ? "" : current.space + text
+            if let reason = await apply(LiveEdit.reconcileEdit(from: current.typed, to: target)) {
+                abortReason = abortReason ?? reason
+                return .leftAsIs(reason)
+            }
+            return .written
+        }
+        if let reason = abortReason {
             Self.log.notice("left the live words as they are: \(reason, privacy: .public)")
             return .leftAsIs(reason)
         }
-        guard let current = self.placed, !current.typed.isEmpty else { return .nothingTyped }
-        let target = text.isEmpty ? "" : current.space + text
-        if let reason = await apply(LiveEdit.reconcileEdit(from: current.typed, to: target)) {
-            return .leftAsIs(reason)
-        }
-        return .written
+        return .nothingTyped
     }
 
     private enum Refusal {
@@ -257,10 +281,14 @@ final class LiveTyper {
         }.value
         if case .some(nil) = match {
             // An app's accessibility text may lag the last keys typed: read once more.
+            // Preserve the observed mismatch if the retry fails to read (`nil`).
             try? await Task.sleep(for: .milliseconds(120))
-            match = await Task.detached {
+            let retry = await Task.detached {
                 TextInserter.matchedTextBeforeCaret(typed, anchor: anchor, in: field)
             }.value
+            if let retry {
+                match = .some(retry)
+            }
         }
         if IsSecureEventInputEnabled() { return .refused("secure input is on") }
         if NSWorkspace.shared.frontmostApplication?.processIdentifier != pid { return .refused("another app is in front") }
@@ -385,12 +413,14 @@ final class LiveTyper {
     }
 
     /// Posts the edit, keeping `placed.typed` exact after every step. Revalidates secure input
-    /// and frontmost app during paced deletes/typing, and revalidates focused element before
-    /// typing replacement text after deletes. Returns nil if completed, or the abort reason.
+    /// and frontmost app on every step, tolerates transient AX timeouts and same-app non-secure
+    /// element re-renders so deletes don't leave text cut short, and never posts after `abort()`.
     private func apply(_ edit: LiveEdit.Edit) async -> String? {
-        guard let initialPlaced = placed, !edit.isEmpty else { return nil }
+        guard !aborted, let initialPlaced = placed, !edit.isEmpty else {
+            return aborted ? "cancelled" : nil
+        }
         let expectedPID = initialPlaced.pid
-        let expectedField = initialPlaced.field
+        var expectedField = initialPlaced.field
         var suspended = false
         var postedDelete = false
         defer {
@@ -398,6 +428,7 @@ final class LiveTyper {
         }
         var failure: String?
         if edit.deleting > 0 {
+            if aborted { return "cancelled" }
             if IsSecureEventInputEnabled() { return "secure input came on" }
             if NSWorkspace.shared.frontmostApplication?.processIdentifier != expectedPID {
                 return "another app is in front"
@@ -406,6 +437,10 @@ final class LiveTyper {
             suspendCancelKeys(true)
             suspended = true
             for i in 0..<edit.deleting {
+                if aborted {
+                    failure = "cancelled"
+                    break
+                }
                 if IsSecureEventInputEnabled() {
                     failure = "secure input came on"
                     break
@@ -415,21 +450,8 @@ final class LiveTyper {
                     break
                 }
                 if i > 0, i % 10 == 0 {
-                    // Periodically confirm focus hasn't jumped inside the same app during long delete runs.
-                    let now = await Task.detached { TextInserter.recheck(expectedField, pid: expectedPID) }.value
-                    if case .element(let el, let subrole) = now {
-                        evidence.record(subrole, about: el)
-                    }
-                    if IsSecureEventInputEnabled() {
-                        failure = "secure input came on"
-                        break
-                    }
-                    if NSWorkspace.shared.frontmostApplication?.processIdentifier != expectedPID {
-                        failure = "another app is in front"
-                        break
-                    }
-                    if !WriteSafety.mayKeepTyping(into: expectedField, now: now) {
-                        failure = "focus moved while deleting (\(TextInserter.describe(now)))"
+                    if let reason = await midEditRecheck(expectedField: &expectedField, expectedPID: expectedPID, afterDeletes: false) {
+                        failure = reason
                         break
                     }
                 }
@@ -442,27 +464,17 @@ final class LiveTyper {
             }
             if failure == nil, !edit.typing.isEmpty {
                 try? await Task.sleep(for: .milliseconds(10))
-                if IsSecureEventInputEnabled() {
-                    failure = "secure input came on"
-                } else if NSWorkspace.shared.frontmostApplication?.processIdentifier != expectedPID {
-                    failure = "another app is in front"
-                } else {
-                    let now = await Task.detached { TextInserter.recheck(expectedField, pid: expectedPID) }.value
-                    if case .element(let el, let subrole) = now {
-                        evidence.record(subrole, about: el)
-                    }
-                    if IsSecureEventInputEnabled() {
-                        failure = "secure input came on"
-                    } else if NSWorkspace.shared.frontmostApplication?.processIdentifier != expectedPID {
-                        failure = "another app is in front"
-                    } else if !WriteSafety.mayKeepTyping(into: expectedField, now: now) {
-                        failure = "focus moved before typing replacement (\(TextInserter.describe(now)))"
-                    }
+                if let reason = await midEditRecheck(expectedField: &expectedField, expectedPID: expectedPID, afterDeletes: true) {
+                    failure = reason
                 }
             }
         }
         if failure == nil {
             for (index, chunk) in Self.chunks(of: edit.typing).enumerated() {
+                if aborted {
+                    failure = "cancelled"
+                    break
+                }
                 if IsSecureEventInputEnabled() {
                     failure = "secure input came on"
                     break
@@ -472,20 +484,8 @@ final class LiveTyper {
                     break
                 }
                 if index > 0, index % 10 == 0 {
-                    let now = await Task.detached { TextInserter.recheck(expectedField, pid: expectedPID) }.value
-                    if case .element(let el, let subrole) = now {
-                        evidence.record(subrole, about: el)
-                    }
-                    if IsSecureEventInputEnabled() {
-                        failure = "secure input came on"
-                        break
-                    }
-                    if NSWorkspace.shared.frontmostApplication?.processIdentifier != expectedPID {
-                        failure = "another app is in front"
-                        break
-                    }
-                    if !WriteSafety.mayKeepTyping(into: expectedField, now: now) {
-                        failure = "focus moved while typing (\(TextInserter.describe(now)))"
+                    if let reason = await midEditRecheck(expectedField: &expectedField, expectedPID: expectedPID, afterDeletes: postedDelete) {
+                        failure = reason
                         break
                     }
                 }
@@ -494,11 +494,66 @@ final class LiveTyper {
                 try? await Task.sleep(for: .milliseconds(5))
             }
         }
-        if suspended && postedDelete {
+        if suspended && postedDelete && !aborted {
             // The window server may route the last ⌫ after posting returns.
             try? await Task.sleep(for: .milliseconds(80))
         }
         return failure
+    }
+
+    /// Mid-edit focus check that tolerates transient AX timeouts and same-app non-secure
+    /// element re-renders (which Electron triggers during deletes) while still stopping
+    /// immediately on app switches, secure input, or password fields.
+    private func midEditRecheck(
+        expectedField: inout TextInserter.Field,
+        expectedPID: pid_t?,
+        afterDeletes: Bool
+    ) async -> String? {
+        if aborted { return "cancelled" }
+        if IsSecureEventInputEnabled() { return "secure input came on" }
+        if NSWorkspace.shared.frontmostApplication?.processIdentifier != expectedPID {
+            return "another app is in front"
+        }
+        let field = expectedField
+        let now = await Task.detached { TextInserter.recheck(field, pid: expectedPID) }.value
+        if case .element(let el, let subrole) = now {
+            evidence.record(subrole, about: el)
+        }
+        if aborted { return "cancelled" }
+        if IsSecureEventInputEnabled() { return "secure input came on" }
+        if NSWorkspace.shared.frontmostApplication?.processIdentifier != expectedPID {
+            return "another app is in front"
+        }
+        switch now {
+        case .noElement(.cannotComplete), .noElement(.invalidUIElement):
+            return nil
+        case .element(_, .failed(.cannotComplete)), .element(_, .failed(.invalidUIElement)):
+            return nil
+        default:
+            break
+        }
+        if WriteSafety.mayKeepTyping(into: expectedField, now: now) {
+            return nil
+        }
+        if case .element(let candidate, _) = now, candidate != expectedField, candidate.pid == expectedField.pid {
+            let candidateSubrole = await Task.detached { TextInserter.subrole(of: candidate) }.value
+            evidence.record(candidateSubrole, about: candidate)
+            if aborted { return "cancelled" }
+            if IsSecureEventInputEnabled() { return "secure input came on" }
+            if NSWorkspace.shared.frontmostApplication?.processIdentifier != expectedPID {
+                return "another app is in front"
+            }
+            if candidateSubrole == .secure || evidence.anySecure {
+                return "password field took focus"
+            }
+            if afterDeletes || candidateSubrole == .notSecure || candidateSubrole == .failed(.noValue)
+                || candidateSubrole == .failed(.cannotComplete) || candidateSubrole == .failed(.invalidUIElement) {
+                expectedField = candidate
+                placed?.field = candidate
+                return nil
+            }
+        }
+        return "focus moved while editing (\(TextInserter.describe(now)))"
     }
 
     /// Up to 20 UTF-16 units each (some apps truncate longer strings per event), never
