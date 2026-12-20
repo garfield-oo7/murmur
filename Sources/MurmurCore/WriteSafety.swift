@@ -203,6 +203,22 @@ public enum WriteSafety {
         return true
     }
 
+    /// Whether a same-PID rebind has enough continuity to avoid matching unrelated short text
+    /// in another field of the same app. Requires either a distinctive typed span (`>= 4`
+    /// non-whitespace-trimmed characters or an internal space) or an exact UTF-16 anchor match
+    /// (including `previousAnchor == 0` when the field begins with the matched span).
+    public static func hasRebindContinuity(
+        typed: String,
+        matchedAnchor: Int,
+        previousAnchor: Int?
+    ) -> Bool {
+        let core = typed.trimmingCharacters(in: .whitespaces)
+        guard !core.isEmpty else { return false }
+        if core.count >= 4 || core.contains(" ") { return true }
+        guard let previousAnchor, previousAnchor == matchedAnchor else { return false }
+        return true
+    }
+
     public enum ClipboardStep: Equatable, Sendable {
         case write
         /// Something was copied since the snapshot: take a new one and check again.

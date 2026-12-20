@@ -105,6 +105,57 @@ final class DictationController {
         }
     }
 
+    /// Maximum time a new session or restart will wait for a previous teardown to finish
+    /// before proceeding (guards against a hung analyzer cancel blocking future dictations).
+    private static let teardownTimeout: Duration = .seconds(3)
+
+    /// Awaits `task` up to `teardownTimeout`, returning as soon as it finishes, the bound
+    /// elapses, or the current task is cancelled — without blocking on a hung teardown.
+    private static func awaitBounded(_ task: Task<Void, Never>?) async {
+        guard let task else { return }
+        var resumed = false
+        var continuation: CheckedContinuation<Bool, Never>?
+        var waiter: Task<Void, Never>?
+        var timer: Task<Void, Never>?
+
+        let finish: @MainActor (Bool) -> Void = { completed in
+            guard !resumed else { return }
+            resumed = true
+            let c = continuation
+            continuation = nil
+            waiter?.cancel()
+            timer?.cancel()
+            c?.resume(returning: completed)
+        }
+
+        let completed = await withTaskCancellationHandler {
+            await withCheckedContinuation { cont in
+                if resumed {
+                    cont.resume(returning: false)
+                    return
+                }
+                continuation = cont
+                waiter = Task {
+                    await task.value
+                    finish(true)
+                }
+                timer = Task {
+                    try? await Task.sleep(for: teardownTimeout)
+                    finish(false)
+                }
+            }
+        } onCancel: {
+            Task { @MainActor in
+                finish(false)
+            }
+        }
+
+        if !completed && !Task.isCancelled {
+            log.error("previous teardown timed out after \(ms(teardownTimeout), privacy: .public); proceeding")
+            task.cancel()
+        }
+    }
+
     /// ⌫ while holding: throw away what's been said and start a new recording.
     func restart() {
         guard state == .starting || state == .listening, let old = session, !isRestarting else { return }
@@ -118,7 +169,7 @@ final class DictationController {
         let oldTyper = typer
         typer = nil
         let task = Task {
-            await prevTeardown?.value
+            await Self.awaitBounded(prevTeardown)
             // The words typed so far go before the new recording types any.
             await oldTyper?.erase()
             _ = await oldStart?.value
@@ -126,7 +177,8 @@ final class DictationController {
         }
         teardownTask = task
         Task {
-            await task.value
+            await Self.awaitBounded(task)
+            if self.teardownTask == task { self.teardownTask = nil }
             self.isRestarting = false
             guard self.keyIsDown else {
                 // Released or cancelled while restarting: nothing was said since ⌫.
@@ -171,7 +223,8 @@ final class DictationController {
         let prevTeardown = teardownTask
         startTask = Task {
             // Wait for any previous session's mic/typer teardown so rapid re-presses never race it.
-            await prevTeardown?.value
+            await Self.awaitBounded(prevTeardown)
+            if self.teardownTask == prevTeardown { self.teardownTask = nil }
             guard self.session === session else { return false }
             do {
                 try await session.start()
@@ -179,8 +232,8 @@ final class DictationController {
                 Self.log.error("start failed: \(error, privacy: .public)")
                 // Cancelled or replaced meanwhile: the failure is no longer the user's concern.
                 guard self.session === session else { return false }
-                self.reset()
                 if let error = error as? DictationError { self.fail(error) } else { self.fail(message: error.localizedDescription) }
+                self.reset()
                 return false
             }
             // Released or cancelled while the mic was starting: those paths take over.
@@ -314,7 +367,7 @@ final class DictationController {
             pill.cancelled()
         }
         teardownTask = Task {
-            await prevTeardown?.value
+            await Self.awaitBounded(prevTeardown)
             await oldTyper?.erase()
             _ = await oldStart?.value
             await session.cancel()
@@ -391,6 +444,7 @@ final class DictationController {
     }
 
     private func fail(message: String) {
+        pendingPress = nil
         lastError = message
         Sound.cancel.play()
         pill.failed()

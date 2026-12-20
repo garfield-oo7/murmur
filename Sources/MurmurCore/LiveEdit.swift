@@ -76,8 +76,9 @@ public enum LiveEdit {
     /// or nil if the caret is not right after what Murmur typed.
     ///
     /// Tolerates smart-punctuation length changes (`...` → `…`, `--` → `—`), non-breaking
-    /// spaces, a trimmed leading space at a safe boundary, and minor localized drift (such as
-    /// a dropped apostrophe or backspace) while still rejecting moved carets or unrelated text.
+    /// spaces, a trimmed leading space at a safe boundary, and at most one missing or extra
+    /// interior apostrophe/quote character at exact folded alignment. Never allows letter or
+    /// digit edits and never swallows characters outside the matched span.
     public static func matchBeforeCaret(
         beforeCaret: String,
         typed: String,
@@ -95,34 +96,105 @@ public enum LiveEdit {
         if typed.hasPrefix(" ") {
             let trimmed = String(typed.dropFirst())
             if !trimmed.isEmpty,
-               let suffix = exactFoldedSuffix(of: beforeCaret, matchingFolded: folded(trimmed)) {
-                let prefixCount = beforeCaret.count - suffix.count
-                if prefixCount == 0 {
-                    return suffix
-                }
-                let prev = beforeCaret[beforeCaret.index(beforeCaret.startIndex, offsetBy: prefixCount - 1)]
-                if isSafeLeadingBoundary(prev) {
-                    return suffix
-                }
+               let suffix = exactFoldedSuffix(of: beforeCaret, matchingFolded: folded(trimmed)),
+               isValidTrimmedPrefix(in: beforeCaret, suffix: suffix) {
+                return suffix
             }
         }
 
-        let targetChars = Array(foldedTyped)
-        if let owned = ownedByAnchor, !owned.isEmpty {
-            let ownedChars = Array(folded(owned))
-            if fuzzyMatches(candidate: ownedChars, target: targetChars, maxTolerance: 10, divisor: 10) {
-                return owned
+        if let recovered = singlePunctuationFoldedSuffix(of: beforeCaret, matchingFolded: foldedTyped) {
+            return recovered
+        }
+        if typed.hasPrefix(" ") {
+            let trimmed = String(typed.dropFirst())
+            if !trimmed.isEmpty,
+               let recovered = singlePunctuationFoldedSuffix(of: beforeCaret, matchingFolded: folded(trimmed)),
+               isValidTrimmedPrefix(in: beforeCaret, suffix: recovered) {
+                return recovered
+            }
+        }
+        return nil
+    }
+
+    /// Strict matcher for rebinding live typing to a different `AXUIElement` in the same app
+    /// (e.g. Electron/Chromium DOM re-render). Refuses punctuation drift, mid-word suffixes
+    /// (such as `"a"` inside `"data"`), and short ambiguous matches without exact anchor continuity.
+    public static func matchBeforeCaretForRebind(
+        beforeCaret: String,
+        typed: String,
+        selectionLocation: Int,
+        previousAnchor: Int?
+    ) -> String? {
+        guard !typed.isEmpty, selectionLocation >= 0 else { return nil }
+
+        let foldedTyped = folded(typed)
+        let candidate: String?
+        if let exact = exactFoldedSuffix(of: beforeCaret, matchingFolded: foldedTyped) {
+            candidate = exact
+        } else if typed.hasPrefix(" ") {
+            let trimmed = String(typed.dropFirst())
+            if !trimmed.isEmpty,
+               let suffix = exactFoldedSuffix(of: beforeCaret, matchingFolded: folded(trimmed)),
+               isValidTrimmedPrefix(in: beforeCaret, suffix: suffix, selectionLocation: selectionLocation) {
+                candidate = suffix
+            } else {
+                candidate = nil
+            }
+        } else {
+            candidate = nil
+        }
+
+        guard let matched = candidate, !matched.isEmpty else { return nil }
+        let matchedUTF16 = matched.utf16.count
+        guard selectionLocation >= matchedUTF16 else { return nil }
+        let matchedAnchor = selectionLocation - matchedUTF16
+
+        let prefixCount = beforeCaret.count - matched.count
+        if prefixCount == 0 {
+            guard matchedAnchor == 0 else { return nil }
+        } else {
+            let prev = beforeCaret[beforeCaret.index(beforeCaret.startIndex, offsetBy: prefixCount - 1)]
+            let startsWithWhitespace = matched.first?.isWhitespace == true
+            if !startsWithWhitespace, prev.isLetter || prev.isNumber {
+                return nil
             }
         }
 
-        guard targetChars.count >= 8, !beforeCaret.isEmpty else { return nil }
-        return fuzzySuffixMatch(of: beforeCaret, targetChars: targetChars)
+        guard WriteSafety.hasRebindContinuity(
+            typed: typed,
+            matchedAnchor: matchedAnchor,
+            previousAnchor: previousAnchor
+        ) else {
+            return nil
+        }
+
+        return matched
+    }
+
+    private static func isValidTrimmedPrefix(
+        in beforeCaret: String,
+        suffix: String,
+        selectionLocation: Int? = nil
+    ) -> Bool {
+        let prefixCount = beforeCaret.count - suffix.count
+        if prefixCount == 0 {
+            if let selectionLocation {
+                return selectionLocation == suffix.utf16.count
+            }
+            return true
+        }
+        let prev = beforeCaret[beforeCaret.index(beforeCaret.startIndex, offsetBy: prefixCount - 1)]
+        return isSafeLeadingBoundary(prev)
     }
 
     private static func isSafeLeadingBoundary(_ c: Character) -> Bool {
         c.unicodeScalars.allSatisfy {
             CharacterSet.whitespacesAndNewlines.contains($0) || "([{\"'“‘/".unicodeScalars.contains($0)
         }
+    }
+
+    private static func isToleratedInteriorPunctuation(_ c: Character) -> Bool {
+        c == "'" || c == "\""
     }
 
     private static func sameTypedCharacter(_ a: Character, _ b: Character) -> Bool {
@@ -172,43 +244,20 @@ public enum LiveEdit {
         return folded(candidate) == foldedTarget ? candidate : nil
     }
 
-    private static func fuzzyMatches(
-        candidate: [Character],
-        target: [Character],
-        maxTolerance: Int,
-        divisor: Int
-    ) -> Bool {
-        let maxLen = max(candidate.count, target.count)
-        guard maxLen >= 4 else { return false }
-        if maxLen < 8 {
-            guard abs(candidate.count - target.count) <= 1 else { return false }
-            let prefix = zip(candidate, target).prefix { $0 == $1 }.count
-            let suffix = zip(candidate.reversed(), target.reversed()).prefix { $0 == $1 }.count
-            guard prefix >= 2, suffix >= 1, prefix + suffix >= maxLen - 1 else { return false }
-            return bandedLevenshtein(candidate, target, limit: 1) != nil
-        }
-        let tol = min(maxTolerance, max(2, maxLen / divisor))
-        guard abs(candidate.count - target.count) <= tol else { return false }
-        let tailLen = min(6, min(candidate.count, target.count) / 2)
-        guard tailLen >= 2,
-              bandedLevenshtein(Array(candidate.suffix(tailLen)), Array(target.suffix(tailLen)), limit: 1) != nil else {
-            return false
-        }
-        return bandedLevenshtein(candidate, target, limit: tol) != nil
-    }
+    /// Matches a suffix of `beforeCaret` that equals `foldedTarget` up to a single missing or
+    /// extra strictly-interior apostrophe/quote character. All other characters must match
+    /// identically after folding, and the match never begins mid-word.
+    private static func singlePunctuationFoldedSuffix(
+        of beforeCaret: String,
+        matchingFolded foldedTarget: String
+    ) -> String? {
+        let targetChars = Array(foldedTarget)
+        guard targetChars.count >= 3, !beforeCaret.isEmpty else { return nil }
 
-    private static func fuzzySuffixMatch(of beforeCaret: String, targetChars: [Character]) -> String? {
-        let tol = min(8, max(2, targetChars.count / 12))
         let beforeChars = Array(beforeCaret)
         let foldedBefore = beforeChars.map(foldedChar)
         let flatBefore = Array(foldedBefore.joined())
-        let tailLen = min(8, max(4, targetChars.count / 3))
-        guard flatBefore.count >= tailLen,
-              bandedLevenshtein(Array(flatBefore.suffix(tailLen)), Array(targetChars.suffix(tailLen)), limit: 1) != nil else {
-            return nil
-        }
 
-        // Map each original character index in `beforeChars` to its starting offset in `flatBefore`.
         var offsets = [Int]()
         offsets.reserveCapacity(beforeChars.count + 1)
         var pos = 0
@@ -219,74 +268,32 @@ public enum LiveEdit {
         offsets.append(pos)
 
         let totalFolded = flatBefore.count
-        let minFoldedLen = max(1, targetChars.count - tol)
-        let maxFoldedLen = targetChars.count + tol
-        let prefixLen = min(4, targetChars.count)
-        let targetPrefix = Array(targetChars.prefix(prefixLen))
-
-        var bestStart: Int?
-        var bestDist = tol + 1
         for i in 0..<beforeChars.count {
             let foldedLen = totalFolded - offsets[i]
-            guard foldedLen >= minFoldedLen, foldedLen <= maxFoldedLen else { continue }
+            guard abs(foldedLen - targetChars.count) == 1 else { continue }
             if i > 0 {
-                // Never start mid-word (e.g. glued to the end of an earlier word like "helloDon't").
                 let prev = beforeChars[i - 1]
                 let curr = beforeChars[i]
                 if prev.isLetter || prev.isNumber, curr.isLetter || curr.isNumber {
                     continue
                 }
-                if targetChars.first == " ", !curr.isWhitespace, !isSafeLeadingBoundary(prev) {
-                    continue
-                }
             }
             let slice = Array(flatBefore[offsets[i]...])
-            // Require either start-of-field or a matching prefix so we don't bite into earlier words.
-            if i > 0, bandedLevenshtein(Array(slice.prefix(prefixLen)), targetPrefix, limit: 1) == nil {
-                continue
-            }
-            if let dist = bandedLevenshtein(slice, targetChars, limit: min(tol, bestDist - 1)) {
-                bestDist = dist
-                bestStart = i
-                if dist == 0 { break }
+            if matchesWithSingleInteriorPunctuation(slice, targetChars) {
+                return String(beforeChars[i...])
             }
         }
-        guard let bestStart else { return nil }
-        return String(beforeChars[bestStart...])
+        return nil
     }
 
-    /// Edit distance between `a` and `b` if it is `<= limit`, otherwise nil.
-    private static func bandedLevenshtein(_ a: [Character], _ b: [Character], limit: Int) -> Int? {
-        let m = a.count
-        let n = b.count
-        if abs(m - n) > limit { return nil }
-        if m == 0 { return n }
-        if n == 0 { return m }
-
-        let inf = limit + 1
-        var prev = Array(repeating: inf, count: n + 1)
-        var curr = Array(repeating: inf, count: n + 1)
-        for j in 0...min(n, limit) { prev[j] = j }
-
-        for i in 1...m {
-            let low = max(1, i - limit)
-            let high = min(n, i + limit)
-            curr[0] = i <= limit ? i : inf
-            if low > 1 { curr[low - 1] = inf }
-            var rowMin = curr[0]
-            for j in low...high {
-                let cost = a[i - 1] == b[j - 1] ? 0 : 1
-                let del = prev[j] + 1
-                let ins = curr[j - 1] + 1
-                let sub = prev[j - 1] + cost
-                let val = min(del, min(ins, sub))
-                curr[j] = val
-                if val < rowMin { rowMin = val }
-            }
-            if high < n { curr[high + 1] = inf }
-            if rowMin > limit { return nil }
-            swap(&prev, &curr)
-        }
-        return prev[n] <= limit ? prev[n] : nil
+    private static func matchesWithSingleInteriorPunctuation(_ a: [Character], _ b: [Character]) -> Bool {
+        let (shorter, longer) = a.count < b.count ? (a, b) : (b, a)
+        guard longer.count == shorter.count + 1, shorter.count >= 2 else { return false }
+        let prefix = zip(shorter, longer).prefix { $0 == $1 }.count
+        let suffix = zip(shorter.reversed(), longer.reversed()).prefix { $0 == $1 }.count
+        let lo = max(1, shorter.count - suffix)
+        let hi = min(longer.count - 2, prefix)
+        guard lo <= hi else { return false }
+        return (lo...hi).contains { isToleratedInteriorPunctuation(longer[$0]) }
     }
 }

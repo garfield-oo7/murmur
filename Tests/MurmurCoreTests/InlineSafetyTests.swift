@@ -143,8 +143,8 @@ import Testing
         #expect(gluedToWord == nil)
     }
 
-    @Test func matchBeforeCaretHealsContractionAndBackspaceDriftAndReconcilesCleanly() {
-        // Short anchored contraction where one apostrophe dropped.
+    @Test func matchBeforeCaretHealsDroppedApostropheWithoutAllowingLetterOrDigitEdits() {
+        // Short contraction where one apostrophe dropped still recovers cleanly.
         let shortMatched = LiveEdit.matchBeforeCaret(
             beforeCaret: "Prefix: dont",
             typed: "don't",
@@ -152,9 +152,9 @@ import Testing
         )
         #expect(shortMatched == "dont")
 
-        // Long dictation with two separate localized contraction/backspace glitches.
+        // Long dictation with smart quotes and a single dropped apostrophe still reconciles cleanly.
         let prefix = "Existing message. "
-        let fieldSpan = "So I'mm going to check the pull request and make sure we dont break any of the safety tests"
+        let fieldSpan = "So I’m going to check the pull request and make sure we dont break any of the safety tests"
         let typed = "So I'm going to check the pull request and make sure we don't break any of the safety tests"
         let finalTarget = "So I'm going to check the pull request and make sure we don't break any of the safety tests."
 
@@ -165,7 +165,6 @@ import Testing
         )
         #expect(anchored == fieldSpan)
 
-        // Same recovery without an anchor (e.g. after Electron AX element rebind).
         let unanchored = LiveEdit.matchBeforeCaret(
             beforeCaret: prefix + fieldSpan,
             typed: typed,
@@ -174,7 +173,176 @@ import Testing
         #expect(unanchored == fieldSpan)
 
         let edit = LiveEdit.reconcileEdit(from: unanchored!, to: finalTarget)
-        #expect(applying(edit, to: prefix + fieldSpan) == prefix + finalTarget)
+        // Smart apostrophe in "I’m" is preserved without unnecessary deletes; only from "dont" onward is rewritten.
+        #expect(applying(edit, to: prefix + fieldSpan) ==
+                prefix + "So I’m going to check the pull request and make sure we don't break any of the safety tests.")
+
+        // Extra or substituted letters are NEVER treated as matching drift.
+        let letterInsertion = LiveEdit.matchBeforeCaret(
+            beforeCaret: "So I'mm going to check the pull request",
+            typed: "So I'm going to check the pull request",
+            ownedByAnchor: "So I'mm going to check the pull request"
+        )
+        #expect(letterInsertion == nil)
+    }
+
+    @Test func matchBeforeCaretRejectsDeliberateUserEditsToNumbersOrWords() {
+        // Astra P1-1: user edited "100" -> "500"; finalization must NOT overwrite it back to "100.".
+        #expect(LiveEdit.matchBeforeCaret(
+            beforeCaret: "I need 500",
+            typed: "I need 100",
+            ownedByAnchor: "I need 500"
+        ) == nil)
+        #expect(LiveEdit.matchBeforeCaret(
+            beforeCaret: "Please transfer I need 500",
+            typed: "I need 100",
+            ownedByAnchor: nil
+        ) == nil)
+
+        // Numeric punctuation or sign edits must also be rejected.
+        #expect(LiveEdit.matchBeforeCaret(
+            beforeCaret: "I need -100",
+            typed: "I need 100",
+            ownedByAnchor: "I need -100"
+        ) == nil)
+        #expect(LiveEdit.matchBeforeCaret(
+            beforeCaret: "I need 100.5",
+            typed: "I need 1005",
+            ownedByAnchor: "I need 100.5"
+        ) == nil)
+
+        // Deliberate word edit in a longer sentence must not fuzzy-match.
+        #expect(LiveEdit.matchBeforeCaret(
+            beforeCaret: "Please send the report to Bob tomorrow morning",
+            typed: "Please send the report to Rob tomorrow morning",
+            ownedByAnchor: "Please send the report to Bob tomorrow morning"
+        ) == nil)
+    }
+
+    @Test func matchBeforeCaretNeverSwallowsPreSpanTextOnStaleAnchor() {
+        // Opus P1-2: stale anchor 3 chars early with a dropped letter in the typed span
+        // must NEVER return "abc ..." and erase user's existing text.
+        let typed = "please send the report"
+        let fieldWithDroppedLetter = "Note abc please snd the report"
+        #expect(LiveEdit.matchBeforeCaret(
+            beforeCaret: fieldWithDroppedLetter,
+            typed: typed,
+            ownedByAnchor: "abc please snd the report"
+        ) == nil)
+
+        // Even with a dropped apostrophe and a stale anchor including "abc ", only the
+        // aligned span is returned — never the pre-span "abc ".
+        let matched = LiveEdit.matchBeforeCaret(
+            beforeCaret: "Note abc dont worry",
+            typed: "don't worry",
+            ownedByAnchor: "abc dont worry"
+        )
+        #expect(matched == "dont worry")
+
+        // Exact typed text after "Note abc " with a stale anchor returns only the typed span.
+        let exact = LiveEdit.matchBeforeCaret(
+            beforeCaret: "Note abc please send the report",
+            typed: typed,
+            ownedByAnchor: "abc please send the report"
+        )
+        #expect(exact == typed)
+    }
+
+    @Test func rebindMatcherRefusesShortMidWordAndAmbiguousMatches() {
+        // Astra P1-2: dictating "a", then moving focus to another field in the same app
+        // containing "data" must NEVER match the trailing "a".
+        #expect(LiveEdit.matchBeforeCaretForRebind(
+            beforeCaret: "data",
+            typed: "a",
+            selectionLocation: 4,
+            previousAnchor: 3
+        ) == nil)
+        #expect(LiveEdit.matchBeforeCaretForRebind(
+            beforeCaret: "data",
+            typed: "a",
+            selectionLocation: 4,
+            previousAnchor: nil
+        ) == nil)
+
+        // Short span without matching anchor is refused even on a word boundary.
+        #expect(LiveEdit.matchBeforeCaretForRebind(
+            beforeCaret: "foo a",
+            typed: "a",
+            selectionLocation: 5,
+            previousAnchor: nil
+        ) == nil)
+        #expect(LiveEdit.matchBeforeCaretForRebind(
+            beforeCaret: "foo a",
+            typed: "a",
+            selectionLocation: 5,
+            previousAnchor: 0
+        ) == nil)
+        #expect(LiveEdit.matchBeforeCaretForRebind(
+            beforeCaret: "a",
+            typed: "a",
+            selectionLocation: 1,
+            previousAnchor: 5
+        ) == nil)
+        // Leading space + 1 char does not bypass short-span continuity.
+        #expect(LiveEdit.matchBeforeCaretForRebind(
+            beforeCaret: "foo a",
+            typed: " a",
+            selectionLocation: 5,
+            previousAnchor: nil
+        ) == nil)
+
+        // Mid-word match is refused even for long spans.
+        #expect(LiveEdit.matchBeforeCaretForRebind(
+            beforeCaret: "helloworld",
+            typed: "world",
+            selectionLocation: 10,
+            previousAnchor: 5
+        ) == nil)
+
+        // Punctuation drift is refused on rebind (exact folded matches only).
+        #expect(LiveEdit.matchBeforeCaretForRebind(
+            beforeCaret: "Prefix: dont worry",
+            typed: "don't worry",
+            selectionLocation: 18,
+            previousAnchor: 8
+        ) == nil)
+
+        // Valid rebind cases:
+        // 1. Short span at start of field with exact anchor == 0.
+        #expect(LiveEdit.matchBeforeCaretForRebind(
+            beforeCaret: "a",
+            typed: "a",
+            selectionLocation: 1,
+            previousAnchor: 0
+        ) == "a")
+        // 2. Short span on word boundary with exact anchor match.
+        #expect(LiveEdit.matchBeforeCaretForRebind(
+            beforeCaret: "foo a",
+            typed: "a",
+            selectionLocation: 5,
+            previousAnchor: 4
+        ) == "a")
+        // 3. Longer span (>= 4 chars) with smart punctuation on a word boundary.
+        #expect(LiveEdit.matchBeforeCaretForRebind(
+            beforeCaret: "Earlier note. Wait… don’t stop",
+            typed: "Wait... don't stop",
+            selectionLocation: 30,
+            previousAnchor: nil
+        ) == "Wait… don’t stop")
+        // 4. Span containing an internal space on a word boundary.
+        #expect(LiveEdit.matchBeforeCaretForRebind(
+            beforeCaret: "Note: a b",
+            typed: "a b",
+            selectionLocation: 9,
+            previousAnchor: nil
+        ) == "a b")
+        // 5. Span starting with Murmur's leading space right after a previous word.
+        #expect(LiveEdit.matchBeforeCaretForRebind(
+            beforeCaret: "hello world",
+            typed: " world",
+            selectionLocation: 11,
+            previousAnchor: nil
+        ) == " world")
     }
 
     @Test func matchBeforeCaretRejectsMovedCaretOrUnrelatedText() {

@@ -103,6 +103,9 @@ final class HotkeyManager {
     @ObservationIgnored private var cancelRefs: [EventHotKeyRef] = []
     @ObservationIgnored private var handlerRef: EventHandlerRef?
     @ObservationIgnored private var releaseWatchdog: Task<Void, Never>?
+    /// Set when `onPress` rejected the initial press, so Carbon key-repeat presses stay
+    /// ignored until `kEventHotKeyReleased` without entering held state or hijacking Esc/⌫.
+    @ObservationIgnored private var ignoredHold = false
 
     private static let signature: OSType = 0x4D524D52 // 'MRMR'
     private static let mainID: UInt32 = 1
@@ -187,10 +190,15 @@ final class HotkeyManager {
     func resume() { register() }
 
     private func unregisterMain() {
+        let wasHeld = isHeld
         if let hotKeyRef { UnregisterEventHotKey(hotKeyRef) }
         hotKeyRef = nil
         registrationStatus = nil
+        ignoredHold = false
         releaseHold()
+        if wasHeld {
+            onCancel?()
+        }
     }
 
     private func releaseHold() {
@@ -202,8 +210,8 @@ final class HotkeyManager {
 
     /// Fallback release detector for when Secure Event Input (password fields, secure
     /// terminals) or a window-server hiccup swallows Carbon's `kEventHotKeyReleased`.
-    /// Only triggers once the physical key has been observed down (or Secure Event Input is
-    /// active) and then stays up for two consecutive polls, so it never cuts off a real hold.
+    /// Only triggers once the physical key has been observed down and then stays up for two
+    /// consecutive polls, so it never cuts off a real hold even if `keyState` never saw down.
     private func startReleaseWatchdog() {
         releaseWatchdog?.cancel()
         let keyCode = CGKeyCode(shortcut.keyCode)
@@ -218,7 +226,7 @@ final class HotkeyManager {
                     consecutiveUp = 0
                 } else {
                     consecutiveUp += 1
-                    if (sawDown && consecutiveUp >= 2) || (IsSecureEventInputEnabled() && consecutiveUp >= 2) {
+                    if sawDown && consecutiveUp >= 2 {
                         Self.log.notice("hotkey release missed (physical key up); synthesizing release")
                         self.releaseHold()
                         self.onRelease?()
@@ -258,13 +266,20 @@ final class HotkeyManager {
         switch (id, pressed) {
         case (Self.mainID, true):
             // Key repeat can re-send "pressed" while held; act on the first only.
-            guard !isHeld else { return }
+            guard !isHeld, !ignoredHold else { return }
             // Only enter held state and hijack Esc/⌫ if the controller accepted the press.
-            guard onPress?() == true else { return }
+            guard onPress?() == true else {
+                ignoredHold = true
+                return
+            }
             isHeld = true
             updateCancelKeys()
             startReleaseWatchdog()
         case (Self.mainID, false):
+            if ignoredHold {
+                ignoredHold = false
+                return
+            }
             guard isHeld else { return }
             releaseHold()
             onRelease?()
