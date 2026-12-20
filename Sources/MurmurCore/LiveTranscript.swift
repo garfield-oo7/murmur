@@ -84,25 +84,71 @@ public struct LiveTranscript: Sendable {
     /// after `t` may repeat `confirmed` only when they start within `repeatWindow` of it, three at most.
     public func text(after t: Double, following confirmed: String) -> String {
         var text = "", heardBefore = 0, straddling = 0, soonAfter = 0
-        for segment in finals + [pending].compactMap({ $0 }) {
+        func append(_ segment: Segment) {
+            if segment.words.isEmpty, segment.range.end.isNumeric, segment.range.end.seconds <= t { return }
             let part = segment.text(after: t, window: Self.repeatWindow)
             let piece = part.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !piece.isEmpty else { continue }
+            guard !piece.isEmpty else { return }
             heardBefore += part.heardBefore
             straddling += part.straddling
             soonAfter += part.soonAfter
             text = LiveCaption.join(text, piece)
         }
-        let words = text.split(whereSeparator: \.isWhitespace).map(Self.key)
-        let settled = confirmed.split(whereSeparator: \.isWhitespace).map(Self.key).filter { !$0.isEmpty }
+        for segment in finals { append(segment) }
+        if let pending { append(pending) }
+        guard !text.isEmpty else { return "" }
+
+        let maxOverlap = straddling + min(soonAfter, 3)
+        let words = Self.leadingKeys(of: text, limit: maxOverlap)
+        let limit = min(maxOverlap, words.count)
+        let settled = Self.trailingNonEmptyKeys(of: confirmed, limit: max(1, 2 * limit + 2))
         guard !settled.isEmpty else { return Self.dropping(heardBefore, wordsOf: text) }
         var rest = Self.dropping(Self.overlap(of: words, with: settled, estimate: heardBefore,
-                                              atMost: straddling + min(soonAfter, 3)), wordsOf: text)[...]
+                                              atMost: limit), wordsOf: text)[...]
         // Punctuation that ended the settled text.
-        while let word = rest.split(whereSeparator: \.isWhitespace).first, Self.key(word).isEmpty {
-            rest = rest.drop(while: \.isWhitespace).dropFirst(word.count)
+        while true {
+            rest = rest.drop(while: \.isWhitespace)
+            let word = rest.prefix { !$0.isWhitespace }
+            guard !word.isEmpty, Self.key(word).isEmpty else { break }
+            rest = rest.dropFirst(word.count)
         }
         return rest.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func leadingKeys(of text: String, limit: Int) -> [String] {
+        guard limit > 0 else { return [] }
+        var keys: [String] = []
+        keys.reserveCapacity(limit)
+        var i = text.startIndex
+        while i < text.endIndex, keys.count < limit {
+            while i < text.endIndex, text[i].isWhitespace { i = text.index(after: i) }
+            guard i < text.endIndex else { break }
+            let start = i
+            while i < text.endIndex, !text[i].isWhitespace { i = text.index(after: i) }
+            keys.append(Self.key(text[start..<i]))
+        }
+        return keys
+    }
+
+    private static func trailingNonEmptyKeys(of text: String, limit: Int) -> [String] {
+        guard limit > 0, !text.isEmpty else { return [] }
+        var keys: [String] = []
+        keys.reserveCapacity(limit)
+        var i = text.endIndex
+        while i > text.startIndex, keys.count < limit {
+            while i > text.startIndex, text[text.index(before: i)].isWhitespace {
+                i = text.index(before: i)
+            }
+            guard i > text.startIndex else { break }
+            let end = i
+            while i > text.startIndex, !text[text.index(before: i)].isWhitespace {
+                i = text.index(before: i)
+            }
+            let k = Self.key(text[i..<end])
+            if !k.isEmpty { keys.append(k) }
+        }
+        keys.reverse()
+        return keys
     }
 
     /// How far apart in time the preview and the primary recognizers may put the same word, in

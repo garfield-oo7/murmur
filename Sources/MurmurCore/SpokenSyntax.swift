@@ -12,6 +12,7 @@ public enum SpokenSyntax {
         "rewind", "plugin", "plugins", "skills", "add-dir", "terminal-setup", "statusline", "usage", "ide",
         "security-review", "vim", "approvals", "diff", "fast", "loop", "output-style", "upgrade", "bug",
         "pr-comments", "install-github-app", "new", "mention", "quit", "exit", "plan", "todos", "tasks",
+        "swarm", "sharpen", "poteto", "council", "ultracode",
     ]
 
     /// How the recognizer tends to write "tilde" right before a slash.

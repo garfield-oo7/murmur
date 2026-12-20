@@ -338,7 +338,7 @@ garfield-oo7
 # ("tail scale", "open f1") are fixed automatically and don't need rules.
 
 ## Corrections
-Murmur | ?mural [app dictation vocabulary pill transcription history] | ?murals [app dictation vocabulary pill transcription history] | marmar [app dictation dictate Hindi English recognizer audio languages]
+Murmur | ?mural [app dictation vocabulary pill transcription history] | ?murals [app dictation vocabulary pill transcription history] | marmar [app dictation dictate Hindi English recognizer audio languages] | !MOMA | !Mermun
 Murmur app | mama app | MyMA app
 Murmur application | !murderer application | !moment application
 TouchDeck | !touch desk | !tocuhdesk | !tochdesk
@@ -349,14 +349,14 @@ Vocabulary.txt | vocabulary.ESC
 Claude Sonnet | clots on it | clot on it | clot sonnet | cloud sonnet
 Sonnet | soneet | sonet
 Claude Opus | cloud opus | clot opus
-Claude Code | !clot code | cloud code [Claude Opus Sonnet ultracode subagents skill skills MVP CLI] | !clawed code | plot code [Claude Opus Sonnet ultracode subagents] | !cloth code
+Claude Code | !clot code | cloud code [Claude Opus Sonnet ultracode subagents skill skills MVP CLI] | !clawed code | ?plot code [Codex Claude Opus Sonnet Gemini agent ultracode subagents] | !cloth code
 Claude | clawed | clod
 Sol 6.1 | soul 6.1
 Sol | ?soul [opus council review] | Saul
 Sol and Opus | !soul and opus
 GPT-6.1 Sol | get-6.1 sol | get 6.1 sol | GPT 6.1 soul | GPT 6.1 sold | GPT 6.1 Saul | GPT 611 soul | GB 6.1 soul | GB 6.1 sold
 GPT-6.1 Sol | GPT 6.1 so | SGPT 6.1 sold
-GPT-6.2 Sol | GPT 6.2 soul | GPT 6.2 sold | GB 6.2 soul | GB 6.2 sold | GPT 6.2 so | GT 6.2 soul
+GPT-6.2 Sol | GPT 6.2 soul | GPT 6.2 sold | GB 6.2 soul | GB 6.2 sold | GPT 6.2 so [ask check review audit council xhigh opus fable codex] | GT 6.2 soul
 GPT-6 Luna | GPT six Luna | GPT six lunar | GB six Luna | GPT six loaner
 GPT-6 Astra | GPT six Astra
 GLM | JLM | GRM
@@ -364,7 +364,8 @@ GLM 5.3 | GLM 553 | GLM fiber three
 Opus 5.5 | Op. 5.5 | office 5.5
 Fable 5.1 | favor 5.1
 xhigh | ?X high [agent reasoning opus high model max run] | ?ex high [agent reasoning opus high model max run]
-ElevenLabs | 11 apps [api voice] | eleven labs [api voice credits key] | 11 labs | 11 laps | 11 lab | 11 lap
+ElevenLabs | ?11 apps [api voice audio narration credits] | eleven labs [api voice credits key audio] | ?11 labs [api voice credits key audio] | 11 laps | 11 lab | 11 lap | !11 episodes
+ElevenReader | !11 reader
 UI/UX | URUX | UYUX
 API | EPI
 LaTeX | latex
@@ -379,7 +380,7 @@ T3 Connect | !treaty connect
 pstack | ?peace tax [skill skills poteto plugin Claude] | ?T-Station [skill skills poteto plugin Claude]
 poteto skill | ?potato skill [pstack skill skills Claude Opus Codex Gemini GPT GLM chat repository installed website application] | ?potato scale [pstack skill skills Claude Opus Codex Gemini GPT GLM chat repository installed website application]
 poteto skills | ?potato skills [pstack skill skills Claude Opus Codex Gemini GPT GLM chat repository installed website application]
-HTML page | !HDMI page | !HDM page | !CML page
+HTML page | !HDMI page | !HDM page | !CML page | !STML page | !XCML page | !XTML page | !HDMR page
 Supabase | !Superbase | ?super base [tables records database key] | ?super Bass [tables records database key]
 sudo password | !pseudo password | !solar password
 IAM user | !IM user
@@ -396,13 +397,13 @@ Hinglish
 Qwen models | Quinn models
 DeepSeek-V4 | deep sea 4
 AGENTS.md | Esta MD | agents.d | agent start MD | agents MD | agent.MB | agent.MD | agent to M5 | agent for MB
-CLAUDE.md | claw.md | clawed.md | cloud.md
+CLAUDE.md | claw.md | clawed.md | cloud.md | clot.md
 dev box | ?staff box [Linux SSH Tailscale install server CLI] | ?stamp box [Linux SSH Tailscale install server CLI] | ?step box [Linux SSH Tailscale install server CLI] | !deaf box | !death box | !Dave box | ?stand box [Linux SSH Tailscale install server CLI] | deadbox
 Linux dev box | !limits deaf box | !next staff box | next dev box [SSH Tailscale install server CLI MacBook] | !next text dev box | Lennox death box
 Linux | Lennox
 waveform | !wave perform
-above the waveform | above the bill form [text caption pill cursor]
-pull request | board request [github repo merge branch pr number built] | !pole request | pool request [github repo merge branch pr number built]
+above the pill form | above the bill form [text caption pill cursor textbox Murmur]
+pull request | board request [github repo merge branch pr number built] | !pole request | pool request [github repo merge branch pr number built] | poll request [github repo merge branch pr number built]
 pull requests | board requests [github repo merge branch pr number built] | !pole requests | pool requests [github repo merge branch pr number built]
 720p | !720 P
 1080p | !1080 P
@@ -443,8 +444,8 @@ GPT-6.3 Astra | GPD 6.3 Astra | GPD 6.3 Astral | GPED 613 Astronaut | GPD 613 As
 GPT-6.3 | GPD 6.3 | GPED 6.3 | GPD 613 | GPED 613
 GPT-6.2 Sol | UGPT 6.2 sold | GPD 6.2 sold | GPD 6.2 Sol | GPD 6.2 soul
 Fable 5.2 | fabled 5.2
-Astra | ?Astro [GPT build review Sol Fable Opus agent agents orchestrate] | Ostrand
-Sol | ?sold [Astra Fable Opus GLM Neon Gemini agents council] | ?Seoul [Astra Fable Opus GLM Neon agents council]
+Astra | ?Astro [GPT build review Sol Fable Opus agent agents orchestrate] | Ostrand | !Ashra | !ashtra
+Sol | ?sold [6.2 Astra Fable Opus GLM Neon Gemini agents council] | ?Seoul [Astra Fable Opus GLM Neon agents council]
 Sol and Fable | sold in fable | sold and fable | !sold in Fable
 Gemini 4 Neon | !Gemini for neon | !Gemini for Neon | !Gemini four neon
 Gemini Neon | Gemina Neon
@@ -462,15 +463,15 @@ spectral pack | !spectral back
 hands-free | hence free [Sidekick push-to-talk talk mic mode]
 push-to-talk | push to talk [Sidekick hands-free mic]
 Sidekick
-ultracode | ultra code
+ultracode | !ultra code | !Utra code | !altra code | ?utter code
 Fitbit Air | Fitbit air
-A*STAR | A Star [Singapore research agency lab government]
+A*STAR | A Star [Singapore research agency lab government folder project]
 weights | weeks [network model frozen deterministic]
 Gold Stake | gold steak [plays joker blind run stake Balatro]
 White Stake | white steak [plays joker blind run stake Balatro Gold]
-HTML | HDML
-HTML document | !HDMI document
-Claude artifact | cloud artifact [Claude HTML presentation page deck slides]
+HTML | HDML | HCML
+HTML document | !HDMI document | !HTM and document
+Claude artifact | cloud artifact [Claude HTML presentation page deck slides] | !applaud artifact
 Claude artifacts | cloud artifacts [Claude HTML presentation page deck slides]
 Vercel | Versal | versal | versa [deployment deploy Supabase]
 Supabase | super-based [deployment Vercel tables database] | super best [deployment Vercel tables database]
@@ -478,3 +479,11 @@ Bevel | Bebel
 as many subagents | as Sabha
 roles | rules [engineer engineering applied fit job jobs]
 chat threads | chat threats
+subagents | !sub agents | subdisions | subvections | subvision
+sharpen skill | !sharpened skill | !sharpened scale
+inference engineering | !influence engineering
+GitHub | !KitHub
+Postgres | postpress
+swarm | ?swamp [slash board thread agent agents T3]
+thread | ?threat [new open settle T3 Spotify subagent subagents]
+threads | ?threats [open settle stop T3 Claude]

@@ -42,22 +42,58 @@ public struct Vocabulary: Sendable {
     private var capitalizedMarkers: Set<String> = []
     /// Longest span to try, in tokens (words and the separators between them).
     private var maxTokens = 1
-    /// Multi-word terms ("Claude Opus"), normalized: these also mark nearby words as technical.
+    /// Multi-token terms ("Claude Opus", "Opus 5.5", "GPT-6.3"), normalized: these also mark nearby words as technical.
     private var phraseMarkers: Set<String> = []
     private var maxPhraseWords = 0
+    /// Lowercased first word -> sorted descending token lengths of matching correction keys.
+    private var corrFirstLengths: [String: [Int]] = [:]
+    /// All non-empty normalized prefixes of keys in `canonical`.
+    private var canonicalPrefixes: Set<String> = []
 
     private static let log = Logger(subsystem: "io.github.garfield-oo7.Murmur", category: "vocabulary")
+
+    private struct FileStamp: Equatable, Sendable {
+        let path: String
+        let exists: Bool
+        let sec: Int
+        let nsec: Int
+        let size: Int64
+        let ino: UInt64
+
+        static func measure(_ url: URL) -> FileStamp {
+            let path = url.path(percentEncoded: false)
+            var st = stat()
+            guard stat(path, &st) == 0 else {
+                return FileStamp(path: path, exists: false, sec: 0, nsec: 0, size: 0, ino: 0)
+            }
+            return FileStamp(path: path, exists: true,
+                             sec: st.st_mtimespec.tv_sec, nsec: st.st_mtimespec.tv_nsec,
+                             size: Int64(st.st_size), ino: UInt64(st.st_ino))
+        }
+    }
+
+    private struct CacheKey: Equatable, Sendable {
+        let bundled: FileStamp?
+        let user: FileStamp
+    }
+
+    private static let cache = OSAllocatedUnfairLock<(key: CacheKey, vocabulary: Vocabulary)?>(initialState: nil)
 
     public static let userFileURL = URL.applicationSupportDirectory
         .appending(path: "Murmur", directoryHint: .isDirectory)
         .appending(path: "Vocabulary.txt")
 
-    /// Bundled list plus the user's file.
+    /// Bundled list plus the user's file, cached by path + mtime + size + inode.
     public static func load(userFile: URL = userFileURL) -> Vocabulary {
         let bundled = Bundle.main.url(forResource: "Vocabulary", withExtension: "txt")
             ?? Bundle.module.url(forResource: "Vocabulary", withExtension: "txt")
+        let key = CacheKey(bundled: bundled.map(FileStamp.measure), user: FileStamp.measure(userFile))
+        if let cached = cache.withLock({ $0?.key == key ? $0?.vocabulary : nil }) {
+            return cached
+        }
         let vocabulary = Vocabulary(text: bundled.flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? "",
                                     userText: (try? String(contentsOf: userFile, encoding: .utf8)) ?? "")
+        cache.withLock { $0 = (key, vocabulary) }
         log.notice("loaded \(vocabulary.terms.count) terms, \(vocabulary.corrections.count) correction rules")
         return vocabulary
     }
@@ -67,6 +103,7 @@ public struct Vocabulary: Sendable {
     public init(text: String, userText: String = "") {
         add(text: text)
         add(text: userText, isUser: true)
+        buildIndex()
     }
 
     private mutating func add(text: String, isUser: Bool = false) {
@@ -108,18 +145,42 @@ public struct Vocabulary: Sendable {
             }
             // Canonicalize by spelling only when that can't capitalize ordinary prose:
             // skip single words that are plain English ("Go", "Linear", "Modal").
+            let termTokens = Self.tokenize(term)
+            let wordTokenCount = termTokens.count(where: \.isWord)
             if !term.contains(" "), !Self.isDictionaryWord(term) { markers.insert(term) }
             if term.first?.isUppercase == true { capitalizedMarkers.insert(term) }
-            if term.contains(" ") {
+            if wordTokenCount >= 2, term.contains(" ") || !Self.isDictionaryWord(term) {
                 phraseMarkers.insert(Self.normalize(term))
-                maxPhraseWords = max(maxPhraseWords, term.split(separator: " ").count)
+                maxPhraseWords = max(maxPhraseWords, wordTokenCount)
             }
             if term.contains(" ") || !Self.isDictionaryWord(term) {
                 canonical[Self.normalize(term)] = term
                 // Spoken forms can have extra breaks: "tail scale" for "Tailscale".
-                maxTokens = max(maxTokens, Self.tokenize(term).count + 4)
+                maxTokens = max(maxTokens, termTokens.count + 4)
             }
         }
+    }
+
+    private mutating func buildIndex() {
+        var lengthsByFirst: [String: Set<Int>] = [:]
+        for key in corrections.keys {
+            let toks = Self.tokenize(key)
+            if let first = toks.first, first.isWord {
+                lengthsByFirst[first.text, default: []].insert(toks.count)
+            }
+        }
+        corrFirstLengths = lengthsByFirst.mapValues { $0.sorted(by: >) }
+
+        var prefixes: Set<String> = []
+        prefixes.reserveCapacity(canonical.count * 6)
+        for norm in canonical.keys {
+            var idx = norm.startIndex
+            while idx < norm.endIndex {
+                idx = norm.index(after: idx)
+                prefixes.insert(String(norm[..<idx]))
+            }
+        }
+        canonicalPrefixes = prefixes
     }
 
     // MARK: Canonicalization
@@ -128,14 +189,21 @@ public struct Vocabulary: Sendable {
     /// vocabulary spelling (longest match wins). Real-word mishearings are applied only
     /// with a matching local cue unless explicitly unconditional.
     public func canonicalize(_ text: String) -> String {
-        let first = rewrite(Self.tokenize(SpokenSyntax.apply(text)), markers: nil)
-        let tokens = Self.tokenize(first)
-        return rewrite(tokens, markers: markerIndices(in: tokens))
+        canonicalize(text, sentenceStart: true)
     }
 
-    private func markerIndices(in tokens: [Token]) -> Set<Int> {
+    func canonicalize(_ text: String, sentenceStart: Bool) -> String {
+        let first = rewrite(Self.tokenize(SpokenSyntax.apply(text)), markers: nil, sentenceStart: sentenceStart)
+        let tokens = Self.tokenize(first)
+        let second = rewrite(tokens, markers: markerIndices(in: tokens, sentenceStart: sentenceStart), sentenceStart: sentenceStart)
+        guard second != first else { return second }
+        let tokens2 = Self.tokenize(second)
+        return rewrite(tokens2, markers: markerIndices(in: tokens2, sentenceStart: sentenceStart), sentenceStart: sentenceStart)
+    }
+
+    private func markerIndices(in tokens: [Token], sentenceStart initialSentenceStart: Bool = true) -> Set<Int> {
         var result: Set<Int> = []
-        var sentenceStart = true
+        var sentenceStart = initialSentenceStart
         for i in tokens.indices {
             let token = tokens[i]
             guard token.isWord else {
@@ -151,7 +219,9 @@ public struct Vocabulary: Sendable {
             var phrase = Self.normalize(token.text)
             var end = i
             for _ in 1..<max(1, maxPhraseWords) {
-                guard end + 2 < tokens.count, tokens[end + 1].text == " ", tokens[end + 2].isWord else { break }
+                guard end + 2 < tokens.count,
+                      tokens[end + 1].text == " " || tokens[end + 1].text == "-" || tokens[end + 1].text == ".",
+                      tokens[end + 2].isWord else { break }
                 end += 2
                 phrase += Self.normalize(tokens[end].text)
                 if phraseMarkers.contains(phrase) { result.formUnion(i...end) }
@@ -160,8 +230,15 @@ public struct Vocabulary: Sendable {
         return result
     }
 
+    private static let clauseConjunctions: Set<String> = [
+        "and", "but", "so", "or", "because", "while", "though", "although",
+        "which", "that", "when", "if", "then", "yet", "nor", "since",
+        "unless", "until", "where", "who", "whose", "whereas", "however",
+    ]
+
     /// Look up to fourteen words either side. Punctuation ends a clause, except
-    /// separators within a file, command or version number.
+    /// separators within a file, command or version number, and narrow list commas
+    /// (up to 4 words across a single comma not introducing a new clause).
     private func allows(_ gate: Gate, span: Range<Int>, tokens: [Token], markers: Set<Int>?) -> Bool {
         if case .always = gate { return true }
         guard let markers else { return false }
@@ -178,12 +255,30 @@ public struct Vocabulary: Sendable {
         for direction in [-1, 1] {
             var i = direction < 0 ? span.lowerBound - 1 : span.upperBound
             var words = 0
+            var crossedComma = false
+            var wordsPastComma = 0
             while tokens.indices.contains(i), words < 14 {
                 let token = tokens[i]
                 if token.isWord {
                     if isCue(i) { return true }
                     words += 1
-                } else if ",;:!?".contains(token.text) || token.text.contains(where: \.isNewline)
+                    if crossedComma {
+                        wordsPastComma += 1
+                        if wordsPastComma >= 4 { break }
+                    }
+                } else if token.text == "," {
+                    if crossedComma { break }
+                    // Check the first word immediately following the comma.
+                    var k = i + 1
+                    while tokens.indices.contains(k), !tokens[k].isWord {
+                        if ";:!?\n".contains(tokens[k].text) { k = tokens.count; break }
+                        k += 1
+                    }
+                    guard tokens.indices.contains(k),
+                          !Self.clauseConjunctions.contains(tokens[k].text.lowercased()) else { break }
+                    crossedComma = true
+                    wordsPastComma = 0
+                } else if ";:!?".contains(token.text) || token.text.contains(where: \.isNewline)
                     || (token.text == "." && (i + 1 == tokens.count || !tokens[i + 1].isWord)) {
                     break
                 }
@@ -193,8 +288,9 @@ public struct Vocabulary: Sendable {
         return false
     }
 
-    private func rewrite(_ tokens: [Token], markers: Set<Int>?) -> String {
+    private func rewrite(_ tokens: [Token], markers: Set<Int>?, sentenceStart: Bool) -> String {
         var output = ""
+        output.reserveCapacity(tokens.count * 4)
         var i = 0
         while i < tokens.count {
             // SpokenSyntax has already formatted the path. Keep all of its
@@ -211,13 +307,67 @@ public struct Vocabulary: Sendable {
             // ".env"): leave it, or ".env" would become "..env".
             let insidePath = i > 0 && [".", "/"].contains(tokens[i - 1].text)
             if tokens[i].isWord, !insidePath {
-                for length in stride(from: min(maxTokens, tokens.count - i), through: 1, by: -1) {
-                    let span = tokens[i..<(i + length)]
-                    guard span.last!.isWord, let term = match(span, tokens: tokens, markers: markers) else { continue }
-                    output += Self.sentenceCased(term, spoken: tokens[i].text, after: output)
-                    i += length
-                    replaced = true
-                    break
+                let firstLow = tokens[i].text.lowercased()
+                let corrLengths = corrFirstLengths[firstLow]
+                let canStartCanon = canonicalPrefixes.contains(firstLow)
+                if corrLengths != nil || canStartCanon {
+                    let limit = min(maxTokens, tokens.count - i)
+                    var bestCanonLen = 0
+                    var bestCanonTerm: String?
+                    if canStartCanon {
+                        var norm = firstLow
+                        var j = i
+                        while j - i < limit {
+                            if j > i {
+                                let tok = tokens[j]
+                                if tok.isWord {
+                                    norm += tok.text.lowercased()
+                                    if !canonicalPrefixes.contains(norm) { break }
+                                } else if tok.text == " " {
+                                    if tokens[j - 1].text == "." { break }
+                                } else if tok.text != "-" && tok.text != "." {
+                                    break
+                                }
+                            }
+                            if tokens[j].isWord, let cand = canonical[norm] {
+                                let len = j - i + 1
+                                let blockedByCorrection: Bool
+                                if let corrLengths, corrLengths.contains(len) {
+                                    blockedByCorrection = corrections[Self.joinedLowercased(tokens[i..<(i + len)])] != nil
+                                } else {
+                                    blockedByCorrection = false
+                                }
+                                if !blockedByCorrection {
+                                    bestCanonLen = len
+                                    bestCanonTerm = cand
+                                }
+                            }
+                            j += 1
+                        }
+                    }
+                    var matchedTerm: String?
+                    var matchedLen = 0
+                    if let corrLengths {
+                        for len in corrLengths where len <= limit && len >= bestCanonLen {
+                            let end = i + len
+                            guard tokens[end - 1].isWord else { continue }
+                            if let rule = corrections[Self.joinedLowercased(tokens[i..<end])],
+                               allows(rule.gate, span: i..<end, tokens: tokens, markers: markers) {
+                                matchedTerm = rule.term
+                                matchedLen = len
+                                break
+                            }
+                        }
+                    }
+                    if matchedTerm == nil, bestCanonLen > 0 {
+                        matchedTerm = bestCanonTerm
+                        matchedLen = bestCanonLen
+                    }
+                    if let term = matchedTerm {
+                        output += Self.sentenceCased(term, spoken: tokens[i].text, after: output, sentenceStart: sentenceStart)
+                        i += matchedLen
+                        replaced = true
+                    }
                 }
             }
             if !replaced {
@@ -228,28 +378,19 @@ public struct Vocabulary: Sendable {
         return output
     }
 
-    /// A lowercase phrase ("pull request", "blue seal") keeps the capital the recognizer
-    /// gave it at the start of a sentence. Single words ("npm", "xhigh") never do.
-    private static func sentenceCased(_ term: String, spoken: String, after output: String) -> String {
-        guard term.contains(" "), term == term.lowercased(), spoken.first?.isUppercase == true else { return term }
-        let before = output.trimmingCharacters(in: .whitespaces)
-        guard before.isEmpty || ".!?".contains(before.last!) else { return term }
-        return term.prefix(1).uppercased() + term.dropFirst()
+    private static func joinedLowercased(_ span: ArraySlice<Token>) -> String {
+        var result = ""
+        for tok in span { result += tok.text.lowercased() }
+        return result
     }
 
-    private func match(_ span: ArraySlice<Token>, tokens: [Token], markers: Set<Int>?) -> String? {
-        let phrase = span.map(\.text).joined()
-        if let rule = corrections[phrase.lowercased()] {
-            return allows(rule.gate, span: span.indices, tokens: tokens, markers: markers) ? rule.term : nil
-        }
-        // Only spans made of words joined by spaces, hyphens or dots, e.g. "tail scale",
-        // "GPT 4o", "Qwen 3 coder". Never across other punctuation.
-        guard span.allSatisfy({ $0.isWord || [" ", "-", "."].contains($0.text) }) else { return nil }
-        // Already spelled right ("jackdaw-balatro") still counts as a match, so a shorter
-        // term inside it ("Balatro") can't respell part of it.
-        // A sentence stop followed by whitespace must never join two words.
-        if phrase.contains(". ") { return nil }
-        return canonical[Self.normalize(phrase)]
+    /// A lowercase phrase ("pull request", "blue seal") keeps the capital the recognizer
+    /// gave it at the start of a sentence. Single words ("npm", "xhigh") never do.
+    private static func sentenceCased(_ term: String, spoken: String, after output: String, sentenceStart: Bool) -> String {
+        guard term.contains(" "), term == term.lowercased(), spoken.first?.isUppercase == true else { return term }
+        let before = output.trimmingCharacters(in: .whitespaces)
+        guard (before.isEmpty && sentenceStart) || (!before.isEmpty && ".!?".contains(before.last!)) else { return term }
+        return term.prefix(1).uppercased() + term.dropFirst()
     }
 
     private struct Token {
