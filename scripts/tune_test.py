@@ -535,6 +535,128 @@ class EngineAndDedupeTests(Folder):
         self.assertEqual(by_line["Balatro | balatri"]["status"], "applied")
         self.assertNotIn("Bevel", by_line)
 
+    def test_proposal_key_preserves_gate_mode_and_cues_while_deduping_normalized_rules(self):
+        self.assertNotEqual(tune.proposal_key("Sol | sold"), tune.proposal_key("Sol | sold [agent]"))
+        self.assertNotEqual(tune.proposal_key("Sol | sold [agent]"), tune.proposal_key("Sol | ?sold [agent]"))
+        self.assertNotEqual(tune.proposal_key("Sol | sold"), tune.proposal_key("Sol | !sold"))
+        self.assertEqual(tune.proposal_key("Sol | sold"), tune.proposal_key("Sol | ?sold"))
+        self.assertEqual(tune.proposal_key("Sol | sold [agent model]"), tune.proposal_key("Sol | sold [Model  agent]"))
+        self.assertEqual(tune.proposal_key("Astra 6.3 | Astra 613"), tune.proposal_key("Astra 6.3 | !Astra 613"))
+
+        # Previously rejected `Sol | sold` must not suppress a narrower `Sol | sold [agent]`,
+        # while `Astra 6.3 | Astra 613` still suppresses `Astra 6.3 | !Astra 613`.
+        known = {"Sol | sold", "Astra 6.3 | Astra 613"}
+        raw = [
+            {"line": "Sol | sold [agent]", "reason": "narrowed with cue", "dates": [D1]},
+            {"line": "Sol | ?sold [agent]", "reason": "cue or technical", "dates": [D1]},
+            {"line": "Sol | sold [Agent]", "reason": "duplicate cue case", "dates": [D1]},
+            {"line": "Astra 6.3 | !Astra 613", "reason": "duplicate bang", "dates": [D1]},
+        ]
+        kept = tune.checked_proposals(raw, set(), known, {D1}, vocabulary_text="", uses_hints=False)
+        self.assertEqual([p["line"] for p in kept], ["Sol | sold [agent]", "Sol | ?sold [agent]"])
+
+    def test_audio_gate_scores_exact_final_capped_vocabulary(self):
+        # Reproduce A+B passes audio gate, but A alone fails under max_rules_per_week=1.
+        history = [
+            {"app": "Notes", "date": D1, "heard": "open alfatool panel", "text": "open alfatool panel"},
+            {"app": "Notes", "date": D2, "heard": "ship alfatool now", "text": "ship alfatool now"},
+            {"app": "Notes", "date": D3, "heard": "check beetatool status", "text": "check beetatool status"},
+        ]
+        self.write(os.path.join(self.root, "Murmur", "History.jsonl"), "".join(json.dumps(h) + "\n" for h in history))
+        cfg_path = os.path.join(self.tuning, "config.json")
+        cfg = json.loads(self.read(cfg_path))
+        cfg["max_rules_per_week"] = 1
+        self.write(cfg_path, json.dumps(cfg))
+
+        rec = os.path.join(self.tuning, "eval", "recordings")
+        self.write(os.path.join(rec, "T01.txt"), "Use AlphaTool now.\n")
+        self.write(os.path.join(rec, "T01.heard"), "Use alfatool now.\n")
+
+        claude_result = {
+            "type": "result", "is_error": False, "total_cost_usd": 0.1,
+            "structured_output": {
+                "flags": [
+                    {"date": D1, "heard": "alfatool", "meant": "AlphaTool", "confidence": "high", "kind": "term"},
+                    {"date": D2, "heard": "alfatool", "meant": "AlphaTool", "confidence": "high", "kind": "term"},
+                    {"date": D3, "heard": "beetatool", "meant": "BetaTool", "confidence": "high", "kind": "term"},
+                ],
+                "proposals": [
+                    {"line": "AlphaTool | alfatool", "reason": "fixes 2", "dates": [D1, D2]},
+                    {"line": "BetaTool | beetatool", "reason": "fixes 1", "dates": [D3]},
+                ],
+            },
+        }
+        self.write(os.path.join(self.root, "bin", "result.json"), json.dumps(claude_result))
+
+        seen_vocab_sets = []
+
+        def hint_sensitive_transcribe(cfg_arg, wavs, user_file):
+            terms = set(tune.vocabulary_terms(tune.read_text(user_file)))
+            seen_vocab_sets.append(frozenset(terms))
+            has_a = "AlphaTool" in terms
+            has_b = "BetaTool" in terms
+            out = {}
+            for w in wavs:
+                if os.path.basename(w) == "P01.wav":
+                    out[w] = "A plain sentence."
+                elif has_a and not has_b:
+                    # A alone regresses audio recognition!
+                    out[w] = "Use broken wrong words now."
+                elif has_a and has_b:
+                    # A+B together looks fine.
+                    out[w] = "Use AlphaTool now."
+                else:
+                    out[w] = "Use alfatool now."
+            return out, "dictation"
+
+        prefs = self.write_prefs("dictation", {"recognitionEngine": "dictation"})
+        with mock.patch.object(tune, "PREFERENCES", prefs), \
+                mock.patch.object(tune, "transcribe", side_effect=hint_sensitive_transcribe):
+            self.assertEqual(self.run_tune(dry_run=False), 0)
+
+        vocab_lines = tune.vocabulary_lines(self.read(self.vocabulary))
+        # A alone regressed so it MUST NOT be applied; B alone passed so B is applied.
+        self.assertNotIn("AlphaTool | alfatool", vocab_lines)
+        self.assertIn("BetaTool | beetatool", vocab_lines)
+        # Verify the audio gate actually scored the exact single-rule candidates, never A+B together.
+        self.assertNotIn(frozenset({"KnownTerm", "AlphaTool", "BetaTool"}), seen_vocab_sets)
+        self.assertIn(frozenset({"KnownTerm", "AlphaTool"}), seen_vocab_sets)
+        self.assertIn(frozenset({"KnownTerm", "BetaTool"}), seen_vocab_sets)
+
+    def test_cached_hintless_gate_rejects_plain_recording_changes(self):
+        # Even when total word errors decrease on T01 under a hintless engine, changing a P* recording must fail.
+        history = [
+            {"app": "Notes", "date": D1, "heard": "open plain panel", "text": "open plain panel"},
+        ]
+        self.write(os.path.join(self.root, "Murmur", "History.jsonl"), "".join(json.dumps(h) + "\n" for h in history))
+        rec = os.path.join(self.tuning, "eval", "recordings")
+        self.write(os.path.join(rec, "P01.txt"), "A plain sentence.\n")
+        self.write(os.path.join(rec, "P01.heard"), "A plain sentence.\n")
+        self.write(os.path.join(rec, "T01.txt"), "Use BluWidget and BluWidget now.\n")
+        self.write(os.path.join(rec, "T01.heard"), "Use plain and plain now.\n")
+
+        claude_result = {
+            "type": "result", "is_error": False, "total_cost_usd": 0.1,
+            "structured_output": {
+                "flags": [
+                    {"date": D1, "heard": "plain", "meant": "BluWidget", "confidence": "high", "kind": "term"},
+                ],
+                "proposals": [
+                    {"line": "BluWidget | plain", "reason": "too broad", "dates": [D1]},
+                ],
+            },
+        }
+        self.write(os.path.join(self.root, "bin", "result.json"), json.dumps(claude_result))
+
+        prefs = self.write_prefs("speech", {"recognitionEngine": "speech"})
+        with mock.patch.object(tune, "PREFERENCES", prefs):
+            self.assertEqual(self.run_tune(dry_run=False), 0)
+
+        self.assertNotIn("BluWidget | plain", tune.vocabulary_lines(self.read(self.vocabulary)))
+        props = {p["line"]: p for p in self.jsonl("proposals.jsonl")}
+        self.assertEqual(props["BluWidget | plain"]["status"], "pending")
+        self.assertIn("plain recording P01 changes", props["BluWidget | plain"]["why"])
+
 
 class ScheduleTests(unittest.TestCase):
     def test_daily_trigger_recovers_a_missed_sunday(self):

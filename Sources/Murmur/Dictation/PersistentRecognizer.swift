@@ -30,6 +30,10 @@ final class PersistentRecognizer {
     private var collector: Task<Void, Never>?
     /// Identifies the vocabulary the current analyzer was compiled with.
     private var compiledHints: [String]?
+    /// Incremented on every `release()` so an in-flight `prepare()` discards stale results.
+    private var generation: UInt64 = 0
+    /// How long cancelling a run may wait before retiring a stalled shared analyzer.
+    private static let cancelLimit: Duration = .milliseconds(1500)
     private static let log = Logger(subsystem: "io.github.garfield-oo7.Murmur", category: "recognizer")
 
     /// Compiles `vocabulary` into a new analyzer unless the current one already has it.
@@ -37,17 +41,33 @@ final class PersistentRecognizer {
     func prepare(vocabulary: Vocabulary) async {
         let hints = vocabulary.contextualStrings
         guard hints != compiledHints, state != .compiling else { return }
+        let gen = generation
         if analyzer == nil { state = .compiling }
 
         let module = TranscriptionEngine.makeModule(.dictation)
         let analyzer: SpeechAnalyzer
         let start = ContinuousClock.now
         do {
-            analyzer = try await TranscriptionEngine.makeAnalyzer(for: module, vocabulary: vocabulary)
-            try await analyzer.prepareToAnalyze(in: await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module]))
+            let built = try await TranscriptionEngine.makeAnalyzer(for: module, vocabulary: vocabulary)
+            guard gen == generation else {
+                Task { await built.cancelAndFinishNow() }
+                return
+            }
+            do {
+                try await built.prepareToAnalyze(in: await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module]))
+            } catch {
+                Task { await built.cancelAndFinishNow() }
+                throw error
+            }
+            analyzer = built
         } catch {
             Self.log.error("compile failed: \(error, privacy: .public)")
-            if self.analyzer == nil { state = .failed }
+            if gen == generation, self.analyzer == nil { state = .failed }
+            return
+        }
+        guard gen == generation else {
+            Self.log.notice("discarding stale compiled analyzer")
+            Task { await analyzer.cancelAndFinishNow() }
             return
         }
         Self.log.notice("compiled \(hints.count) terms in \(ms(ContinuousClock.now - start), privacy: .public)")
@@ -114,14 +134,44 @@ final class PersistentRecognizer {
         if current === run { current = nil }
         run.onUpdate = nil
         guard let analyzer else { return }
-        if let end = try? await run.analysis.value {
-            await analyzer.cancelAnalysis(before: end)
+        let gen = generation
+        let work = Task {
+            if let end = try? await run.analysis.value {
+                await analyzer.cancelAnalysis(before: end)
+            }
         }
+        let finished = await Self.wait(for: work, within: Self.cancelLimit)
+        if !finished {
+            Self.log.error("shared analyzer cancel timed out; retiring analyzer")
+            run.analysis.cancel()
+            work.cancel()
+            if gen == generation { release() }
+        }
+    }
+
+    /// Waits up to `limit` for `work` to finish; returns true if it finished in time.
+    private static func wait(for work: Task<Void, Never>, within limit: Duration) async -> Bool {
+        let (results, continuation) = AsyncStream.makeStream(of: Bool.self)
+        Task {
+            await work.value
+            continuation.yield(true)
+        }
+        let timer = Task {
+            guard (try? await Task.sleep(for: limit)) != nil else { return }
+            continuation.yield(false)
+        }
+        defer {
+            timer.cancel()
+            continuation.finish()
+        }
+        for await finished in results { return finished }
+        return false
     }
 
     /// Drops the analyzer: after an error it may be unusable, and with another engine chosen
     /// it only holds memory. The next `prepare` compiles a fresh one.
     func release() {
+        generation &+= 1
         current = nil
         collector?.cancel()
         collector = nil
@@ -130,6 +180,6 @@ final class PersistentRecognizer {
         }
         analyzer = nil
         compiledHints = nil
-        if state != .compiling { state = .idle }
+        state = .idle
     }
 }

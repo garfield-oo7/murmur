@@ -372,6 +372,8 @@ final class DictationSession {
     /// How long finishing may take before the dictation settles for what was recognized so far,
     /// so a stalled speech service can't leave it finalizing forever.
     private static let finalizeLimit: Duration = .seconds(5)
+    /// How long cancelling analyzers may wait before moving on so teardown never stalls.
+    private static let cancelLimit: Duration = .milliseconds(1500)
     private static let log = Logger(subsystem: "io.github.garfield-oo7.Murmur", category: "recognizer")
 
     /// `work`'s value, or nil if it takes longer than `limit`; it is left running.
@@ -382,7 +384,10 @@ final class DictationSession {
             guard (try? await Task.sleep(for: limit)) != nil else { return }
             continuation.yield(nil)
         }
-        defer { timer.cancel() }
+        defer {
+            timer.cancel()
+            continuation.finish()
+        }
         for await first in results { return try first?.get() }
         return nil
     }
@@ -446,19 +451,37 @@ final class DictationSession {
     /// Stops everything that was started. Calling it again does nothing.
     func cancel() async {
         onLiveText = nil
-        await source?.stop()
-        recordStats()
-        source = nil
-        if let run, let recognizer { await recognizer.cancel(run) }
-        run = nil
+        // Always stop the microphone first so audio capture releases immediately.
+        if let activeSource = source {
+            source = nil
+            await activeSource.stop()
+            recordStats(from: activeSource)
+        }
+        if let run, let recognizer {
+            self.run = nil
+            await recognizer.cancel(run)
+        }
         previewCollector?.cancel()
         previewCollector = nil
         collector?.cancel()
         collector = nil
-        for analyzer in [previewAnalyzer, analyzer, hinglishAnalyzer] { await analyzer?.cancelAndFinishNow() }
+        let analyzers = [previewAnalyzer, analyzer, hinglishAnalyzer].compactMap { $0 }
         previewAnalyzer = nil
         analyzer = nil
         hinglishAnalyzer = nil
+        if !analyzers.isEmpty {
+            let tasks = analyzers.map { analyzer in
+                Task { await analyzer.cancelAndFinishNow() }
+            }
+            let teardown = Task<Void, any Error> {
+                for task in tasks { await task.value }
+            }
+            if (try? await Self.value(of: teardown, within: Self.cancelLimit)) == nil {
+                Self.log.error("analyzer cancel timed out")
+                teardown.cancel()
+                for task in tasks { task.cancel() }
+            }
+        }
     }
 
     private func startCapture(for module: any SpeechModule) async throws -> any AudioSource {
@@ -481,8 +504,8 @@ final class DictationSession {
         try await source.start()
     }
 
-    private func recordStats() {
-        guard let stats = source?.pipe.stats else { return }
+    private func recordStats(from activeSource: (any AudioSource)? = nil) {
+        guard let stats = (activeSource ?? source)?.pipe.stats else { return }
         timings.audioSeconds = stats.seconds
         timings.buffers = stats.buffers
         timings.pressToFirstAudio = stats.firstAt.map { $0 - pressedAt }

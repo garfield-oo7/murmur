@@ -166,12 +166,41 @@ def parse_alias(mishearing):
     return "", m, cues
 
 
+def alias_cues(cues):
+    """Sorted tuple of lowercased cue words from a bracketed cues suffix (e.g. ' [Agent model]')."""
+    if not cues:
+        return ()
+    inner = cues.strip()
+    if inner.startswith("[") and inner.endswith("]"):
+        inner = inner[1:-1]
+    return tuple(sorted({w.lower() for w in inner.split() if w}))
+
+
+def normalized_gate(prefix, core, cues):
+    """Effective gate mode matching Vocabulary.swift: '!' (always), '?' (technical / orTechnical), or '' (cues only)."""
+    if prefix == "!":
+        return "!", ()
+    cue_set = alias_cues(cues)
+    if cue_set:
+        return ("?" if prefix == "?" else ""), cue_set
+    if prefix == "?":
+        return "?", ()
+    if all(is_dictionary_word(w) for w in core.split()):
+        return "?", ()
+    return "!", ()
+
+
 def proposal_key(line):
-    """Canonical key for deduplicating proposals: (term, frozenset of lowercased core aliases)."""
+    """Canonical key for deduplicating proposals: (term, frozenset of (gate, lowercased core, cues))."""
     parts = [p.strip() for p in line.split("|")]
     term = parts[0]
-    aliases = frozenset(parse_alias(m)[1].lower() for m in parts[1:] if parse_alias(m)[1])
-    return (term, aliases)
+    aliases = []
+    for m in parts[1:]:
+        prefix, core, cues = parse_alias(m)
+        if core:
+            gate, cue_set = normalized_gate(prefix, core, cues)
+            aliases.append((gate, core.lower(), cue_set))
+    return (term, frozenset(aliases))
 
 
 def merge_rule_lines(existing_line, new_line):
@@ -635,7 +664,7 @@ def changed_spans(before, after):
 
 
 def text_gate(dictations, baseline, candidate, labels_by_date, guard, expected, guard_after,
-              eval_before, eval_after):
+              eval_before, eval_after, plain_changed=()):
     """Judges one proposal from the typed text it would change. `baseline`/`candidate` hold what Murmur
     types for each dictation without and with it, guard_* the same for the guard sentences, and eval_* the
     recordings' word errors (lower is better; None when they couldn't be scored)."""
@@ -658,6 +687,8 @@ def text_gate(dictations, baseline, candidate, labels_by_date, guard, expected, 
         why = "no recordings score"
     elif eval_after > eval_before:
         why = f"recordings score drops ({eval_before} → {eval_after} errors)"
+    elif plain_changed:
+        why = f"plain recording {plain_changed[0]} changes"
     elif not fixes:
         why = "fixes nothing"
     return {"fixes": fixes, "unverified": unverified, "why": why}
@@ -905,35 +936,127 @@ def gate(paths, cfg, store, typed_all, labels, pending_props, user_text, bundled
 
     uses_hints = engine_uses_hints()
     base_hints = recognition_hints(bundled_text, user_text) if uses_hints else []
-    verdicts = {}
+    base_verdicts = {}
     first_eval = {}
     seen_keys = set()
     for p in pending_props:
         line = p["line"]
         key = proposal_key(line)
         if key in seen_keys:
-            if line not in verdicts:
-                verdicts[line] = {"fixes": [], "unverified": [], "why": "duplicate proposal",
-                                  "deferred": False, "changes_hints": False}
+            if line not in base_verdicts:
+                base_verdicts[line] = {"fixes": [], "unverified": [], "why": "duplicate proposal",
+                                       "deferred": False, "changes_hints": False}
             continue
         seen_keys.add(key)
         with temp_vocabulary(with_lines(user_text, [line])) as candidate:
             out = canonicalize(cfg, all_inputs, candidate)
         cand, cand_guard, cand_eval = out[:n_heard], out[n_heard:n_heard + n_guard], out[n_heard + n_guard:]
         cand_errors = sum(word_errors(t, eval_refs[rid])[0] for rid, t in zip(eval_ids, cand_eval)) if base_scores else None
-        v = text_gate(with_heard, baseline, cand, by_date, guard, expected, cand_guard, base_errors, cand_errors)
+        plain_changed = [rid for rid, t in zip(eval_ids, cand_eval)
+                         if rid.startswith("P") and t != base_scores[rid][2]] if base_scores else []
+        v = text_gate(with_heard, baseline, cand, by_date, guard, expected, cand_guard,
+                      base_errors, cand_errors, plain_changed=plain_changed)
         v["deferred"] = base_errors is None
         v["changes_hints"] = uses_hints and recognition_hints(bundled_text, with_lines(user_text, [line])) != base_hints
-        verdicts[line] = v
+        base_verdicts[line] = v
         if not v["why"]:
             first_eval[line] = (cand, cand_errors)
 
-    term_lines = [l for l, v in verdicts.items() if not v["why"] and v["changes_hints"]]
-    if term_lines:
-        log(f"audio gate for {len(term_lines)} changed recognition hint(s)")
+    passing = sorted((l for l, v in base_verdicts.items() if not v["why"]),
+                     key=lambda l: (-len(base_verdicts[l]["fixes"]), -len(proposal_key(l)[1]), l))
+
+    audio_failed = {}
+    while True:
+        verdicts = {l: dict(v) for l, v in base_verdicts.items()}
+        for l, (why, deferred) in audio_failed.items():
+            verdicts[l].update(why=why, deferred=deferred, accepted=False)
+
+        accepted = []
+        slot_sources = []
+        cumulative_text = user_text
+        cur_baseline = baseline
+        cur_eval_errors = base_errors
+        for line in passing:
+            if line in audio_failed:
+                continue
+            if not accepted:
+                if cfg["max_rules"] <= 0:
+                    verdicts[line].update(why="over the weekly limit", deferred=True)
+                    continue
+                accepted.append(line)
+                slot_sources.append([line])
+                verdicts[line]["accepted"] = True
+                cumulative_text = with_lines(user_text, accepted)
+                cur_baseline, cur_eval_errors = first_eval[line]
+                continue
+
+            effective = safe_line(line, bundled_text + "\n" + cumulative_text, uses_hints=uses_hints)
+            if not effective:
+                verdicts[line].update(fixes=[], why="already covered by an accepted rule", deferred=False)
+                continue
+
+            merge_idx, merged_line = None, None
+            for idx, acc in enumerate(accepted):
+                merged = merge_rule_lines(acc, effective)
+                if merged is not None:
+                    merge_idx, merged_line = idx, merged
+                    break
+
+            if merge_idx is None and len(accepted) >= cfg["max_rules"]:
+                verdicts[line].update(why="over the weekly limit", deferred=True)
+                continue
+
+            trial = list(accepted)
+            if merge_idx is not None:
+                trial[merge_idx] = merged_line
+            else:
+                trial.append(effective)
+            with temp_vocabulary(with_lines(user_text, trial)) as candidate:
+                out = canonicalize(cfg, all_inputs, candidate)
+            cand, cand_guard, cand_eval = out[:n_heard], out[n_heard:n_heard + n_guard], out[n_heard + n_guard:]
+            cand_errors = sum(word_errors(t, eval_refs[rid])[0] for rid, t in zip(eval_ids, cand_eval)) if base_scores else None
+            plain_changed = [rid for rid, t in zip(eval_ids, cand_eval)
+                             if rid.startswith("P") and t != base_scores[rid][2]] if base_scores else []
+            v = text_gate(with_heard, cur_baseline, cand, by_date, guard, expected, cand_guard,
+                          cur_eval_errors, cand_errors, plain_changed=plain_changed)
+            if v["why"]:
+                why = "already covered by an accepted rule" if v["why"] == "fixes nothing" else v["why"]
+                verdicts[line].update(fixes=v["fixes"], unverified=v["unverified"], why=why, deferred=False)
+                continue
+
+            verdicts[line].update(fixes=v["fixes"], unverified=[], why=None, deferred=False, accepted=True)
+            if merge_idx is not None:
+                old_acc = accepted[merge_idx]
+                accepted[merge_idx] = merged_line
+                slot_sources[merge_idx].append(line)
+                if merged_line != old_acc:
+                    verdicts[merged_line] = {
+                        "fixes": verdicts[old_acc]["fixes"] + v["fixes"],
+                        "unverified": [],
+                        "why": None,
+                        "deferred": False,
+                        "changes_hints": verdicts[old_acc]["changes_hints"] or verdicts[line]["changes_hints"],
+                        "accepted": True,
+                    }
+            else:
+                accepted.append(effective)
+                slot_sources.append([line])
+                if effective != line:
+                    verdicts[effective] = dict(verdicts[line])
+            cumulative_text = with_lines(user_text, accepted)
+            cur_baseline, cur_eval_errors = cand, cand_errors
+
+        if not accepted or not uses_hints or not base_scores:
+            return accepted, verdicts
+
+        final_text = with_lines(user_text, accepted)
+        if recognition_hints(bundled_text, final_text) == base_hints:
+            return accepted, verdicts
+
+        log(f"audio gate for {len(accepted)} accepted rule(s)")
         why, deferred = None, False
         try:
-            with temp_vocabulary(with_lines(user_text, term_lines)) as candidate:
+            with temp_vocabulary(final_text) as candidate:
                 scores = ev.score(candidate)
             changed = [rid for rid in scores if rid.startswith("P") and scores[rid][2] != base_scores[rid][2]]
             if sum(s[0] for s in scores.values()) > base_errors:
@@ -942,79 +1065,23 @@ def gate(paths, cfg, store, typed_all, labels, pending_props, user_text, bundled
                 why = f"audio gate: plain recording {changed[0]} changes"
         except RuntimeError as e:
             why, deferred = f"audio gate: {e}", True
-        for l in term_lines:
-            verdicts[l].update(why=why, deferred=deferred)
 
-    passing = sorted((l for l, v in verdicts.items() if not v["why"]),
-                     key=lambda l: (-len(verdicts[l]["fixes"]), -len(proposal_key(l)[1]), l))
+        if not why:
+            return accepted, verdicts
 
-    accepted = []
-    cumulative_text = user_text
-    cur_baseline = baseline
-    cur_eval_errors = base_errors
-    for line in passing:
-        if not accepted:
-            if cfg["max_rules"] <= 0:
-                verdicts[line].update(why="over the weekly limit", deferred=True)
-                continue
-            accepted.append(line)
-            verdicts[line]["accepted"] = True
-            cumulative_text = with_lines(user_text, accepted)
-            cur_baseline, cur_eval_errors = first_eval[line]
-            continue
-
-        effective = safe_line(line, bundled_text + "\n" + cumulative_text, uses_hints=uses_hints)
-        if not effective:
-            verdicts[line].update(fixes=[], why="already covered by an accepted rule", deferred=False)
-            continue
-
-        merge_idx, merged_line = None, None
-        for idx, acc in enumerate(accepted):
-            merged = merge_rule_lines(acc, effective)
-            if merged is not None:
-                merge_idx, merged_line = idx, merged
-                break
-
-        if merge_idx is None and len(accepted) >= cfg["max_rules"]:
-            verdicts[line].update(why="over the weekly limit", deferred=True)
-            continue
-
-        trial = list(accepted)
-        if merge_idx is not None:
-            trial[merge_idx] = merged_line
-        else:
-            trial.append(effective)
-        with temp_vocabulary(with_lines(user_text, trial)) as candidate:
-            out = canonicalize(cfg, all_inputs, candidate)
-        cand, cand_guard, cand_eval = out[:n_heard], out[n_heard:n_heard + n_guard], out[n_heard + n_guard:]
-        cand_errors = sum(word_errors(t, eval_refs[rid])[0] for rid, t in zip(eval_ids, cand_eval)) if base_scores else None
-        v = text_gate(with_heard, cur_baseline, cand, by_date, guard, expected, cand_guard, cur_eval_errors, cand_errors)
-        if v["why"]:
-            why = "already covered by an accepted rule" if v["why"] == "fixes nothing" else v["why"]
-            verdicts[line].update(fixes=v["fixes"], unverified=v["unverified"], why=why, deferred=False)
-            continue
-
-        verdicts[line].update(fixes=v["fixes"], unverified=[], why=None, deferred=False, accepted=True)
-        if merge_idx is not None:
-            old_acc = accepted[merge_idx]
-            accepted[merge_idx] = merged_line
-            if merged_line != old_acc:
-                verdicts[merged_line] = {
-                    "fixes": verdicts[old_acc]["fixes"] + v["fixes"],
-                    "unverified": [],
-                    "why": None,
-                    "deferred": False,
-                    "changes_hints": verdicts[old_acc]["changes_hints"] or verdicts[line]["changes_hints"],
-                    "accepted": True,
-                }
-        else:
-            accepted.append(effective)
-            if effective != line:
-                verdicts[effective] = dict(verdicts[line])
-        cumulative_text = with_lines(user_text, accepted)
-        cur_baseline, cur_eval_errors = cand, cand_errors
-
-    return accepted, verdicts
+        culprits = []
+        for acc, sources in zip(accepted, slot_sources):
+            if recognition_hints(bundled_text, with_lines(user_text, [acc])) != base_hints:
+                culprits.extend(sources)
+        if not culprits:
+            for sources in slot_sources:
+                culprits.extend(sources)
+        for l in culprits:
+            audio_failed[l] = (why, deferred)
+        if deferred:
+            for l in passing:
+                if l not in audio_failed and base_verdicts[l]["changes_hints"]:
+                    audio_failed[l] = (why, True)
 
 
 def schedule_due(last_success, now):
