@@ -39,6 +39,21 @@ nonisolated enum Microphone {
         return AVCaptureDevice.default(for: .audio)
     }
 
+    /// The Core Audio device behind `device` (an audio capture device's uniqueID is its
+    /// Core Audio UID), for pointing AVAudioEngine at it.
+    static func audioDeviceID(of device: AVCaptureDevice) -> AudioDeviceID? {
+        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyTranslateUIDToDevice,
+                                                 mScope: kAudioObjectPropertyScopeGlobal,
+                                                 mElement: kAudioObjectPropertyElementMain)
+        var id = AudioDeviceID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        let status = withUnsafePointer(to: device.uniqueID as CFString) { uid in
+            AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address,
+                                       UInt32(MemoryLayout<CFString>.size), uid, &size, &id)
+        }
+        return status == noErr && id != kAudioObjectUnknown ? id : nil
+    }
+
     private static func transport(_ device: AVCaptureDevice) -> UInt32 {
         UInt32(bitPattern: device.transportType)
     }

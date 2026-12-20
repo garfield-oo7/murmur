@@ -99,17 +99,26 @@ final class DictationSession {
         onLiveText(next.settled, next.pending)
     }
 
-    /// `.mixed`: streams one recognizer's settled words into `fused`.
-    private func collectWords(of module: SpeechTranscriber, english: Bool) async throws {
-        _ = try await TranscriptionEngine.words(of: module) { words, through in
-            if english { fused.english.add(words, through: through) } else { fused.hinglish.add(words, through: through) }
-            guard onLiveText != nil else { return }
-            // Even when the settled text is unchanged (silence), guesses before `through` must go.
-            let through = fused.settledThrough
-            confirmed = (fused.recognition(through: through).text, through)
-            publish()
+    /// `.mixed`: streams one recognizer's settled words into `fused`. If the recognizer fails,
+    /// its words are dropped so the other one's are typed, and the error is returned.
+    private func collectWords(of module: SpeechTranscriber, english: Bool) async -> (any Error)? {
+        do {
+            _ = try await TranscriptionEngine.words(of: module) { words, through in
+                if english { fused.english.add(words, through: through) } else { fused.hinglish.add(words, through: through) }
+                guard onLiveText != nil else { return }
+                // Even when the settled text is unchanged (silence), guesses before `through` must go.
+                let through = fused.settledThrough
+                confirmed = (fused.recognition(through: through).text, through)
+                publish()
+            }
+        } catch {
+            Self.log.error("\(english ? "English" : "Hinglish", privacy: .public) recognizer failed (\(error, privacy: .public)); using the other")
+            if english { fused.english = FusedTranscript().english } else { fused.hinglish = FusedTranscript().hinglish }
+            if english { fused.english.finish() } else { fused.hinglish.finish() }
+            return error
         }
         if english { fused.english.finish() } else { fused.hinglish.finish() }
+        return nil
     }
 
     func start() async throws {
@@ -128,6 +137,8 @@ final class DictationSession {
         }
 
         if engineKind != .dictation {
+            // The shared analyzer only serves `.dictation`; don't keep it in memory meanwhile.
+            recognizer?.release()
             try await startSpeechSession()
             return
         }
@@ -141,8 +152,8 @@ final class DictationSession {
         timings.source = source.name
 
         // The shared analyzer has the recognition hints compiled in and costs nothing to
-        // start. It needs timestamps that keep increasing, i.e. the capture provider.
-        if module is DictationTranscriber, source is CaptureSource,
+        // start. It needs timestamps that keep increasing, i.e. the microphone's host clock.
+        if module is DictationTranscriber, source is EngineSource,
            let recognizer, let run = recognizer.begin(source.pipe.stream) {
             run.onUpdate = { [weak self] in self?.publish(primary: $0, showingItsGuess: true) }
             self.run = run
@@ -150,6 +161,8 @@ final class DictationSession {
             return
         }
         try await startFreshAnalyzer(input: source.pipe.stream)
+        // Only a failed shared analyzer replays the audio.
+        source.pipe.stopRetainingInputs()
     }
 
     /// Runs `SpeechTranscriber` in its own fresh analyzer (full accuracy, never reused across
@@ -199,9 +212,10 @@ final class DictationSession {
         let primaryGuesses = preview == nil
         if let hinglish, let hinglishAnalyzer, let english = module as? SpeechTranscriber {
             collector = Task { [weak self] in
-                async let first: Void? = self?.collectWords(of: english, english: true)
-                async let second: Void? = self?.collectWords(of: hinglish, english: false)
-                _ = try await (first, second)
+                async let first = self?.collectWords(of: english, english: true)
+                async let second = self?.collectWords(of: hinglish, english: false)
+                // One recognizer failing still leaves the other's words.
+                if case let (error?, _?) = await (first, second) { throw error }
                 return self?.fused.recognition() ?? Recognition("")
             }
             try await hinglishAnalyzer.start(inputSequence: source.pipe.makeMirrorStream())
@@ -238,6 +252,8 @@ final class DictationSession {
         } else {
             try await analyzer.start(inputSequence: source.pipe.stream)
         }
+        // Every mirror is made and nothing replays this audio: stop holding it in memory.
+        source.pipe.stopRetainingInputs()
     }
 
     private func prepareSpeechAnalyzers(
@@ -324,25 +340,24 @@ final class DictationSession {
         let raw: Recognition
         if let run, let recognizer {
             do {
-                raw = Recognition(try await recognizer.finish(run))
+                let shared = Task { try await recognizer.finish(run) }
+                if let text = try await Self.value(of: shared, within: Self.finalizeLimit) {
+                    raw = Recognition(text)
+                } else {
+                    Self.log.error("shared analyzer didn't finish in time; typing what it had heard")
+                    recognizer.release()
+                    raw = Recognition(run.transcript.text)
+                }
             } catch {
                 // Don't lose the dictation: replay the recorded audio into a fresh analyzer.
-                Logger(subsystem: "io.github.garfield-oo7.Murmur", category: "recognizer")
-                    .error("shared analyzer failed (\(error, privacy: .public)); replaying")
-                recognizer.invalidate()
+                Self.log.error("shared analyzer failed (\(error, privacy: .public)); replaying")
+                recognizer.release()
                 let inputs = source?.pipe.stats.inputs ?? []
                 try await startFreshAnalyzer(input: AsyncStream { c in inputs.forEach { c.yield($0) }; c.finish() })
-                try await analyzer?.finalizeAndFinishThroughEndOfInput()
-                raw = try await collector?.value ?? Recognition("")
+                raw = try await finishAnalyzers()
             }
         } else {
-            async let secondDone: Void = finishHinglish()
-            timings.englishTail = unsettledSeconds(after: hinglishAnalyzer == nil ? confirmed.through : fused.english.through)
-            let started = ContinuousClock.now
-            try await analyzer?.finalizeAndFinishThroughEndOfInput()
-            timings.englishFinalize = ContinuousClock.now - started
-            try await secondDone
-            raw = try await collector?.value ?? Recognition("")
+            raw = try await finishAnalyzers()
         }
         heard = raw.text
         let translation = translatesHindi ? await HindiTranslation.translate(raw) : nil
@@ -354,12 +369,68 @@ final class DictationSession {
         return text
     }
 
-    private func finishHinglish() async throws {
-        guard let hinglishAnalyzer else { return }
+    /// How long finishing may take before the dictation settles for what was recognized so far,
+    /// so a stalled speech service can't leave it finalizing forever.
+    private static let finalizeLimit: Duration = .seconds(5)
+    private static let log = Logger(subsystem: "io.github.garfield-oo7.Murmur", category: "recognizer")
+
+    /// `work`'s value, or nil if it takes longer than `limit`; it is left running.
+    private static func value<T: Sendable>(of work: Task<T, any Error>, within limit: Duration) async throws -> T? {
+        let (results, continuation) = AsyncStream.makeStream(of: Result<T, any Error>?.self)
+        Task { continuation.yield(await work.result) }
+        let timer = Task {
+            guard (try? await Task.sleep(for: limit)) != nil else { return }
+            continuation.yield(nil)
+        }
+        defer { timer.cancel() }
+        for await first in results { return try first?.get() }
+        return nil
+    }
+
+    /// Finishes the per-dictation analyzers and returns their text, or what they had settled if
+    /// that takes longer than `finalizeLimit`.
+    private func finishAnalyzers() async throws -> Recognition {
+        let finishing = Task { try await finalizeAnalyzers() }
+        if let recognition = try await Self.value(of: finishing, within: Self.finalizeLimit) {
+            return recognition
+        }
+        Self.log.error("recognizer didn't finish in time; typing what it had settled")
+        collector?.cancel()
+        for analyzer in [analyzer, hinglishAnalyzer] {
+            if let analyzer { Task { await analyzer.cancelAndFinishNow() } }
+        }
+        return hinglishAnalyzer == nil ? Recognition(confirmed.text) : fused.recognition()
+    }
+
+    private func finalizeAnalyzers() async throws -> Recognition {
+        async let hinglishError = finishHinglish()
+        timings.englishTail = unsettledSeconds(after: hinglishAnalyzer == nil ? confirmed.through : fused.english.through)
+        let started = ContinuousClock.now
+        do {
+            try await analyzer?.finalizeAndFinishThroughEndOfInput()
+        } catch {
+            // `.mixed`: the Hinglish recognizer alone can still give the text.
+            guard hinglishAnalyzer != nil, await hinglishError == nil else { throw error }
+            Self.log.error("English recognizer failed to finish (\(error, privacy: .public)); using Hinglish")
+        }
+        timings.englishFinalize = ContinuousClock.now - started
+        _ = await hinglishError
+        return try await collector?.value ?? Recognition("")
+    }
+
+    /// The error if the Hinglish recognizer fails to finish; the English one's words are then typed.
+    private func finishHinglish() async -> (any Error)? {
+        guard let hinglishAnalyzer else { return nil }
         timings.hinglishTail = unsettledSeconds(after: fused.hinglish.through)
         let started = ContinuousClock.now
-        try await hinglishAnalyzer.finalizeAndFinishThroughEndOfInput()
+        do {
+            try await hinglishAnalyzer.finalizeAndFinishThroughEndOfInput()
+        } catch {
+            Self.log.error("Hinglish recognizer failed to finish (\(error, privacy: .public)); using English")
+            return error
+        }
         timings.hinglishFinalize = ContinuousClock.now - started
+        return nil
     }
 
     /// Audio heard but not settled through `settled`, an audio time from the recognizer. Mic
@@ -391,24 +462,15 @@ final class DictationSession {
     }
 
     private func startCapture(for module: any SpeechModule) async throws -> any AudioSource {
-        if let testAudio {
-            let file = FileSource(module: module, url: testAudio)
-            try await begin(file)
-            return file
-        }
-        let capture = CaptureSource(module: module, meter: meter)
+        let source: any AudioSource = testAudio.map { FileSource(module: module, url: $0) }
+            ?? EngineSource(module: module, meter: meter)
         do {
-            try await begin(capture)
-            return capture
+            try await begin(source)
         } catch {
-            // e.g. SFSpeechError.cannotConfigureAudioSystem; fall back to AVAudioEngine.
-            Logger(subsystem: "io.github.garfield-oo7.Murmur", category: "audio")
-                .error("capture provider failed (\(error, privacy: .public)); using AVAudioEngine")
-            await capture.stop()
-            let engine = EngineSource(module: module, meter: meter)
-            try await begin(engine)
-            return engine
+            await source.stop()
+            throw error
         }
+        return source
     }
 
     private func begin(_ source: some AudioSource) async throws {

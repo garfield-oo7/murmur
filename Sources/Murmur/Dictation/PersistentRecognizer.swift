@@ -10,8 +10,8 @@ import Speech
 /// paid by every new analyzer. So we prepare one analyzer in the background and feed it
 /// each dictation in turn with `analyzeSequence` + `finalize(through:)`. That works as
 /// long as each recording's timestamps come after the previous one's, which holds for
-/// the capture provider (host-clock timestamps) but not for the engine fallback or
-/// file tests; those keep using a fresh analyzer per dictation.
+/// the microphone (host-clock timestamps) but not for file tests; those keep using a
+/// fresh analyzer per dictation.
 ///
 /// Results go to the current run as they arrive; finalize returning is the signal that
 /// everything up to `end` has been delivered.
@@ -119,9 +119,17 @@ final class PersistentRecognizer {
         }
     }
 
-    /// After an error the analyzer may be unusable; compile a fresh one next time.
-    func invalidate() {
+    /// Drops the analyzer: after an error it may be unusable, and with another engine chosen
+    /// it only holds memory. The next `prepare` compiles a fresh one.
+    func release() {
+        current = nil
+        collector?.cancel()
+        collector = nil
+        if let analyzer {
+            Task { await analyzer.cancelAndFinishNow() }
+        }
+        analyzer = nil
         compiledHints = nil
-        state = analyzer == nil ? .idle : state
+        if state != .compiling { state = .idle }
     }
 }

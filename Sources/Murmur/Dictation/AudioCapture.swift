@@ -20,7 +20,7 @@ nonisolated final class InputPipe: Sendable {
         /// Audio timestamp of the first buffer, if the source provides one.
         var firstStartTime: CMTime?
         /// Everything yielded, kept so a failed analysis can be replayed into a fresh
-        /// analyzer (~2 MB per minute at 16 kHz).
+        /// analyzer (~2 MB per minute at 16 kHz), until `stopRetainingInputs()`.
         var inputs: [AnalyzerInput] = []
     }
 
@@ -28,6 +28,7 @@ nonisolated final class InputPipe: Sendable {
         var stats = Stats()
         var mirrors: [AsyncStream<AnalyzerInput>.Continuation] = []
         var finished = false
+        var retainsInputs = true
     }
 
     let stream: AsyncStream<AnalyzerInput>
@@ -63,7 +64,7 @@ nonisolated final class InputPipe: Sendable {
         let isFirst = state.withLock {
             $0.stats.buffers += 1
             $0.stats.seconds += input.bufferDuration.seconds
-            $0.stats.inputs.append(input)
+            if $0.retainsInputs { $0.stats.inputs.append(input) }
             for mirror in $0.mirrors { mirror.yield(input) }
             guard $0.stats.firstAt == nil else { return false }
             $0.stats.firstAt = .now
@@ -72,6 +73,15 @@ nonisolated final class InputPipe: Sendable {
         }
         continuation.yield(input)
         if isFirst, let handler = firstBufferHandler.withLock({ $0.take() }) { handler() }
+    }
+
+    /// For a session that will never replay its audio, once every mirror stream is made:
+    /// drops the audio kept so far and keeps no more.
+    func stopRetainingInputs() {
+        state.withLock {
+            $0.retainsInputs = false
+            $0.stats.inputs = []
+        }
     }
 
     func markUpstreamEnded() { state.withLock { $0.stats.upstreamEnded = true } }
@@ -103,84 +113,24 @@ nonisolated struct Unchecked<T>: @unchecked Sendable { let value: T }
 
 private nonisolated let log = Logger(subsystem: "io.github.garfield-oo7.Murmur", category: "audio")
 
-// MARK: - CaptureInputSequenceProvider (macOS 27, primary)
+// MARK: - AVAudioEngine (microphone)
 
-nonisolated final class CaptureSource: AudioSource, @unchecked Sendable {
-    let pipe = InputPipe()
-    let name = "capture"
-    private let module: any SpeechModule
-    private let levelTap: LevelTap?
-    // Written in start(), read in stop(); the controller never overlaps the two.
-    private var provider: CaptureInputSequenceProvider?
-    private var forward: Task<Void, Never>?
-
-    /// How long stop() waits for in-flight buffers. Live buffers are ~11 ms (M1).
-    static let drainWindow: Duration = .milliseconds(50)
-
-    init(module: any SpeechModule, meter: LevelMeter?) {
-        self.module = module
-        self.levelTap = meter.map(LevelTap.init)
-    }
-
-    func start() async throws {
-        guard let device = Microphone.resolve() else {
-            throw DictationError.noMicrophone
-        }
-        log.notice("mic: \(device.localizedName, privacy: .public)")
-        let provider = try await CaptureInputSequenceProvider.providerWithSession(from: device, compatibleWith: [module])
-        self.provider = provider
-        if let levelTap, !levelTap.attach(to: provider.captureSession) {
-            log.notice("level tap unavailable; pill bars will stay idle")
-        }
-        let box = Unchecked(value: provider)
-        let pipe = self.pipe
-        forward = Task.detached(priority: .userInitiated) {
-            do {
-                for try await input in box.value.analyzerInputs { pipe.yield(input) }
-                pipe.markUpstreamEnded()
-            } catch {
-                log.error("capture input error: \(error, privacy: .public)")
-            }
-        }
-        // startRunning() blocks until the session is up; keep it off the caller's executor.
-        await Task.detached(priority: .userInitiated) {
-            let session = box.value.captureSession
-            if !session.isRunning { session.startRunning() }
-        }.value
-    }
-
-    func stop() async {
-        if let provider {
-            let box = Unchecked(value: provider)
-            let tap = levelTap.map { Unchecked(value: $0) }
-            await Task.detached(priority: .userInitiated) {
-                box.value.captureSession.stopRunning()
-                tap?.value.detach(from: box.value.captureSession)
-            }.value
-        }
-        // Wait briefly for in-flight buffers, ending early if the provider's sequence
-        // finishes by itself. Never await `forward` directly: it might never end.
-        let deadline = ContinuousClock.now + Self.drainWindow
-        while ContinuousClock.now < deadline, !pipe.stats.upstreamEnded {
-            try? await Task.sleep(for: .milliseconds(5))
-        }
-        pipe.finish()
-        forward?.cancel()
-    }
-}
-
-// MARK: - AVAudioEngine + AnalyzerInputConverter (fallback)
-
-// Records from the system default input, not Microphone.resolve(): choosing a device
-// on AVAudioEngine needs Core Audio plumbing that isn't worth it for a fallback path.
-
+/// Records the microphone chosen in settings. Replaced CaptureInputSequenceProvider, whose
+/// capture session (with the level tap) kept ~3 MB of shared memory per dictation on macOS 27
+/// and took 75-161 ms to stop.
 nonisolated final class EngineSource: AudioSource, @unchecked Sendable {
     let pipe = InputPipe()
     let name = "engine"
     private let module: any SpeechModule
     private let meter: LevelMeter?
     private let engine = AVAudioEngine()
-    private var converter: AnalyzerInputConverter?
+    // Written in start(), read in stop(); the controller never overlaps the two.
+    private var converter: HostClockConverter?
+    private let drain = TapDrain()
+
+    /// The tap hands audio over ~100 ms at a time, however small a buffer is asked for, so
+    /// stop() waits for the part up to the release, but no longer than this.
+    static let drainLimit: Duration = .milliseconds(120)
 
     init(module: any SpeechModule, meter: LevelMeter?) {
         self.module = module
@@ -188,41 +138,168 @@ nonisolated final class EngineSource: AudioSource, @unchecked Sendable {
     }
 
     func start() async throws {
-        let converter = try await AnalyzerInputConverter.converter(compatibleWith: [module])
-        self.converter = converter
-        installTap(converter: Unchecked(value: converter))
-        engine.prepare()
-        try engine.start()
+        guard let device = Microphone.resolve() else {
+            throw DictationError.noMicrophone
+        }
+        log.notice("mic: \(device.localizedName, privacy: .public)")
+        let deviceID = Microphone.audioDeviceID(of: device)
+        if deviceID == nil { log.error("no Core Audio device for the mic; using the system default input") }
+        let analyzerFormat = Unchecked(value: await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module]))
+        // Opening the device blocks; keep it off the caller's executor.
+        try await Task.detached(priority: .userInitiated) { [self] in
+            try open(deviceID, analyzerFormat: analyzerFormat.value)
+        }.value
     }
 
-    /// Synchronous so the tap closure isn't actor-isolated: it runs on a realtime audio
-    /// thread. The converter is only used from that thread until the tap is removed.
-    private func installTap(converter: Unchecked<AnalyzerInputConverter>) {
+    /// Synchronous so the tap closure isn't actor-isolated: it runs on an audio thread.
+    private func open(_ deviceID: AudioDeviceID?, analyzerFormat: AVAudioFormat?) throws {
         let node = engine.inputNode
+        if var deviceID {
+            let status = node.withAudioUnit { unit in
+                guard let unit else { return kAudioUnitErr_Uninitialized }
+                return AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global,
+                                            0, &deviceID, UInt32(MemoryLayout<AudioDeviceID>.size))
+            }
+            if status != noErr { log.error("couldn't select the mic (\(status)); using the system default input") }
+        }
         let format = node.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0,
+              let converter = HostClockConverter(from: format, to: analyzerFormat ?? format) else {
+            throw DictationError.noMicrophone
+        }
+        self.converter = converter
         let pipe = self.pipe
         let meter = self.meter
+        let drain = self.drain
+        let rate = format.sampleRate
         // Deprecated in macOS 27 in favour of installTapOnBus:…:error:block:, but that one is
         // NS_REFINED_FOR_SWIFT and the SDK ships no Swift overlay for it yet.
-        node.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
+        node.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, when in
             if let meter, let samples = buffer.floatChannelData {
                 meter.record(samples: samples[0], count: Int(buffer.frameLength))
             }
-            do {
-                for input in try converter.value.convert(buffer, at: nil) { pipe.yield(input) }
-            } catch {
-                log.error("convert error: \(error, privacy: .public)")
-            }
+            let hostTime = when.isHostTimeValid ? when.hostTime : mach_absolute_time()
+            if let input = converter.convert(buffer, hostTime: hostTime) { pipe.yield(input) }
+            drain.delivered(through: hostTime + AVAudioTime.hostTime(forSeconds: Double(buffer.frameLength) / rate))
+        }
+        engine.prepare()
+        do {
+            try engine.start()
+        } catch {
+            node.removeTap(onBus: 0)
+            throw error
         }
     }
 
     func stop() async {
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
-        if let converter, let tail = try? converter.flush() {
-            for input in tail { pipe.yield(input) }
+        if let converter {
+            await drain.wait(through: mach_absolute_time(), atMost: Self.drainLimit)
+            engine.inputNode.removeTap(onBus: 0)
+            engine.stop()
+            if let tail = converter.finish() { pipe.yield(tail) }
         }
         pipe.finish()
+    }
+}
+
+/// Lets stop() wait for the tap to deliver the audio up to a moment: woken by the tap itself,
+/// not by polling.
+nonisolated final class TapDrain: Sendable {
+    private struct State {
+        /// Host time up to which the tap has delivered audio.
+        var through: UInt64 = 0
+        var until: UInt64 = .max
+        var waiter: CheckedContinuation<Void, Never>?
+        var expired = false
+    }
+    private let state = Mutex(State())
+
+    func delivered(through host: UInt64) {
+        let waiter = state.withLock {
+            $0.through = max($0.through, host)
+            return $0.through >= $0.until ? $0.waiter.take() : nil
+        }
+        waiter?.resume()
+    }
+
+    func wait(through host: UInt64, atMost limit: Duration) async {
+        let timer = Task.detached { [self] in
+            guard (try? await Task.sleep(for: limit)) != nil else { return }
+            state.withLock {
+                $0.expired = true
+                return $0.waiter.take()
+            }?.resume()
+        }
+        await withCheckedContinuation { waiter in
+            let ready = state.withLock {
+                guard $0.through < host, !$0.expired else { return true }
+                $0.until = host
+                $0.waiter = waiter
+                return false
+            }
+            if ready { waiter.resume() }
+        }
+        timer.cancel()
+    }
+}
+
+/// Converts microphone buffers to the analyzer's format and stamps them on the host clock,
+/// one contiguous timeline from the first buffer. The shared `.dictation` analyzer needs each
+/// recording's timestamps to come after the previous one's; AnalyzerInputConverter starts
+/// every recording at zero (and traps on an AVAudioTime with only a host time).
+nonisolated final class HostClockConverter: Sendable {
+    private struct State {
+        let converter: AVAudioConverter
+        var start: CMTime?
+        var frames: AVAudioFramePosition = 0
+        var ended = false
+    }
+    // A lock, not confinement: stop() flushes while a last tap callback may still be running.
+    private let state: Mutex<State>
+
+    init?(from input: AVAudioFormat, to output: AVAudioFormat) {
+        guard let converter = AVAudioConverter(from: input, to: output) else { return nil }
+        state = Mutex(State(converter: converter))
+    }
+
+    /// Nil once `finish()` has been called, or while the converter is still filling up.
+    func convert(_ buffer: AVAudioPCMBuffer, hostTime: UInt64) -> AnalyzerInput? {
+        state.withLock { state in
+            guard !state.ended else { return nil }
+            if state.start == nil { state.start = CMClockMakeHostTimeFromSystemUnits(hostTime) }
+            let ratio = state.converter.outputFormat.sampleRate / buffer.format.sampleRate
+            var pending: AVAudioPCMBuffer? = buffer
+            return Self.input(from: &state, capacity: AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 64) { status in
+                status.pointee = pending == nil ? .noDataNow : .haveData
+                defer { pending = nil }
+                return pending
+            }
+        }
+    }
+
+    /// The audio still inside the converter. Later buffers are dropped.
+    func finish() -> AnalyzerInput? {
+        state.withLock { state in
+            guard !state.ended else { return nil }
+            state.ended = true
+            return Self.input(from: &state, capacity: 4096) { status in
+                status.pointee = .endOfStream
+                return nil
+            }
+        }
+    }
+
+    private static func input(from state: inout State, capacity: AVAudioFrameCount,
+                              feed: @escaping (UnsafeMutablePointer<AVAudioConverterInputStatus>) -> AVAudioBuffer?) -> AnalyzerInput? {
+        guard let start = state.start,
+              let out = AVAudioPCMBuffer(pcmFormat: state.converter.outputFormat, frameCapacity: capacity) else { return nil }
+        var error: NSError?
+        let status = state.converter.convert(to: out, error: &error) { _, status in feed(status) }
+        if status == .error { log.error("convert error: \(error?.localizedDescription ?? "unknown", privacy: .public)") }
+        guard status != .error, out.frameLength > 0 else { return nil }
+        let time = start + CMTime(value: CMTimeValue(state.frames), timescale: CMTimeScale(out.format.sampleRate))
+        state.frames += AVAudioFramePosition(out.frameLength)
+        return AnalyzerInput(buffer: out, bufferStartTime: time)
     }
 }
 

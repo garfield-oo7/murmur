@@ -1,12 +1,9 @@
-@preconcurrency import AVFoundation
 import Accelerate
+import Foundation
 import Synchronization
 
-/// Microphone loudness for the pill's bars, written from the capture thread and read
+/// Microphone loudness for the pill's bars, written from the engine's tap and read
 /// by the pill every frame. 0 = silence, 1 = loud speech.
-///
-/// Fed by a second AVCaptureAudioDataOutput on the capture session (or the engine tap),
-/// not by AnalyzerInput: its deprecated `buffer` getter traps on provider inputs (M4).
 nonisolated final class LevelMeter: Sendable {
     private struct State {
         var level: Float = 0
@@ -46,55 +43,5 @@ nonisolated final class LevelMeter: Sendable {
         var rms: Float = 0
         vDSP_rmsqv(samples, 1, &rms, vDSP_Length(count))
         record(rms: rms)
-    }
-}
-
-/// Second audio output on the capture session that only measures loudness.
-nonisolated final class LevelTap: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, @unchecked Sendable {
-    private let meter: LevelMeter
-    private let output = AVCaptureAudioDataOutput()
-    private let queue = DispatchQueue(label: "murmur.level-tap", qos: .userInteractive)
-
-    init(meter: LevelMeter) {
-        self.meter = meter
-        super.init()
-        output.audioSettings = [
-            AVFormatIDKey: kAudioFormatLinearPCM,
-            AVLinearPCMIsFloatKey: true,
-            AVLinearPCMBitDepthKey: 32,
-            AVLinearPCMIsNonInterleaved: false,
-            AVNumberOfChannelsKey: 1,
-        ]
-        output.setSampleBufferDelegate(self, queue: queue)
-    }
-
-    /// Returns false if the session won't take another output; the pill then just
-    /// shows idle bars.
-    @discardableResult
-    func attach(to session: AVCaptureSession) -> Bool {
-        session.beginConfiguration()
-        defer { session.commitConfiguration() }
-        guard session.canAddOutput(output) else { return false }
-        session.addOutput(output)
-        return true
-    }
-
-    func detach(from session: AVCaptureSession) {
-        session.beginConfiguration()
-        session.removeOutput(output)
-        session.commitConfiguration()
-    }
-
-    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer,
-                       from connection: AVCaptureConnection) {
-        var blockBuffer: CMBlockBuffer?
-        var list = AudioBufferList()
-        let status = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
-            sampleBuffer, bufferListSizeNeededOut: nil, bufferListOut: &list,
-            bufferListSize: MemoryLayout<AudioBufferList>.size, blockBufferAllocator: nil,
-            blockBufferMemoryAllocator: nil, flags: 0, blockBufferOut: &blockBuffer)
-        guard status == noErr, let data = list.mBuffers.mData else { return }
-        let count = Int(list.mBuffers.mDataByteSize) / MemoryLayout<Float>.size
-        meter.record(samples: data.assumingMemoryBound(to: Float.self), count: count)
     }
 }

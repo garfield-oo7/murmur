@@ -156,7 +156,8 @@ private struct PillView: View {
     }
 
     private var bars: some View {
-        TimelineView(.animation(paused: !isVisible)) { context in
+        // 30 fps is plenty for the bars, and halves (or quarters, at 120 Hz) the redraws.
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !isVisible)) { context in
             let t = context.date.timeIntervalSinceReferenceDate
             let level = CGFloat(pill.meter.level)
             HStack(spacing: Self.barSpacing) {

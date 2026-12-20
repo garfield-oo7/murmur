@@ -18,6 +18,8 @@ final class DictationHistory {
     @ObservationIgnored var isRecording = true
 
     @ObservationIgnored private let file = HistoryFile()
+    /// Writes the file in order, off the main thread.
+    @ObservationIgnored private let writer = DispatchQueue(label: "murmur.history", qos: .utility)
     private static let log = Logger(subsystem: "io.github.garfield-oo7.Murmur", category: "history")
 
     init() {
@@ -44,9 +46,11 @@ final class DictationHistory {
     func load() {
         do {
             let days = Self.retentionDays
-            let entries = days > 0
-                ? try file.prune(olderThan: .now.addingTimeInterval(-Double(days) * 86_400))
-                : file.load()
+            let file = self.file
+            // After any queued write, so pruning can't drop it.
+            let entries = try writer.sync {
+                days > 0 ? try file.prune(olderThan: .now.addingTimeInterval(-Double(days) * 86_400)) : file.load()
+            }
             recent = Array(entries.suffix(Self.menuCount).reversed())
         } catch {
             Self.log.error("load failed: \(error, privacy: .public)")
@@ -57,19 +61,25 @@ final class DictationHistory {
         guard isRecording, isEnabled else { return }
         recent.insert(entry, at: 0)
         if recent.count > Self.menuCount { recent.removeLast() }
-        do {
-            try file.append(entry)
-        } catch {
-            Self.log.error("append failed: \(error, privacy: .public)")
+        let (file, log) = (self.file, Self.log)
+        writer.async {
+            do {
+                try file.append(entry)
+            } catch {
+                log.error("append failed: \(error, privacy: .public)")
+            }
         }
     }
 
     func clear() {
         recent = []
-        do {
-            try file.clear()
-        } catch {
-            Self.log.error("clear failed: \(error, privacy: .public)")
+        let (file, log) = (self.file, Self.log)
+        writer.async {
+            do {
+                try file.clear()
+            } catch {
+                log.error("clear failed: \(error, privacy: .public)")
+            }
         }
     }
 
