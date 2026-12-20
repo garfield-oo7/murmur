@@ -131,6 +131,68 @@ def rule_term(line):
     return line.split("|")[0].strip()
 
 
+HINTLESS_ENGINES = frozenset({"speech", "mixed"})
+
+
+def recognition_engine(prefs_path=None):
+    """Active Murmur recognition engine from preferences, matching Swift's default ('speech')."""
+    engine = "speech"
+    try:
+        with open(prefs_path or PREFERENCES, "rb") as f:
+            val = plistlib.load(f).get("recognitionEngine")
+            if val in ("dictation", "speech", "mixed"):
+                engine = val
+    except (OSError, plistlib.InvalidFileException):
+        pass
+    return engine
+
+
+def engine_uses_hints(engine=None):
+    return (engine or recognition_engine()) not in HINTLESS_ENGINES
+
+
+def parse_alias(mishearing):
+    """Parse a mishearing into (prefix, core, cues) matching Vocabulary.swift."""
+    m = mishearing.strip()
+    if m.startswith("!"):
+        return "!", m[1:].strip(), ""
+    cues = ""
+    if " [" in m and m.endswith("]"):
+        m, cues_part = m.split(" [", 1)
+        m = m.strip()
+        cues = " [" + cues_part
+    if m.startswith("?"):
+        return "?", m[1:].strip(), cues
+    return "", m, cues
+
+
+def proposal_key(line):
+    """Canonical key for deduplicating proposals: (term, frozenset of lowercased core aliases)."""
+    parts = [p.strip() for p in line.split("|")]
+    term = parts[0]
+    aliases = frozenset(parse_alias(m)[1].lower() for m in parts[1:] if parse_alias(m)[1])
+    return (term, aliases)
+
+
+def merge_rule_lines(existing_line, new_line):
+    """If both rules target the same term, return a combined line within limits, else None."""
+    existing_parts = [p.strip() for p in existing_line.split("|")]
+    new_parts = [p.strip() for p in new_line.split("|")]
+    if existing_parts[0] != new_parts[0]:
+        return None
+    aliases = list(existing_parts[1:])
+    seen = {parse_alias(m)[1].lower() for m in aliases}
+    for m in new_parts[1:]:
+        core = parse_alias(m)[1].lower()
+        if core and core not in seen:
+            aliases.append(m)
+            seen.add(core)
+    if len(aliases) > 6:
+        return None
+    merged = " | ".join([existing_parts[0]] + aliases)
+    return merged if len(merged) <= 120 else None
+
+
 def line_problem(line, existing_lines):
     """Why a proposed vocabulary line is unusable, or None. `existing_lines` holds the stripped
     lines of both vocabulary files."""
@@ -148,8 +210,8 @@ def line_problem(line, existing_lines):
     if len(mishearings) > 6:
         return "more than 6 mishearings"
     for m in mishearings:
-        bare = m[1:].strip() if m.startswith("!") else m
-        if not bare:
+        _, bare, cues = parse_alias(m)
+        if not bare or (cues and not cues[2:-1].strip()):
             return "empty mishearing"
         if bare.lower() == term.lower():
             return "mishearing equals the term"
@@ -181,35 +243,64 @@ def is_dictionary_word(word):
     return False
 
 
-def safe_line(line, vocabulary_text):
+def can_canonicalize_bare_term(term):
+    """Whether Vocabulary.swift can use a bare term (no aliases) to fix spelling/casing."""
+    if " " not in term:
+        return not is_dictionary_word(term)
+    return term != term.lower() or any(not is_dictionary_word(w) for w in term.split())
+
+
+def safe_line(line, vocabulary_text, uses_hints=None):
     """The proposal as the tuner may apply it, or None if it adds nothing. A rule written by the model must
     never rewrite ordinary speech, so:
-    - mishearings either file already has are dropped (restating one would override its setting);
+    - mishearings either file already has (or duplicated within the line) are dropped;
     - a "!" on a mishearing made only of English words is removed, so it only fixes technical sentences
       ("my mamma made dinner" stays);
-    - a mishearing mixing English words with anything else is dropped, because Murmur fixes those in every
-      sentence and the line format can't say otherwise. The exception is a version number the term also has
-      ("Fable 5.2 | paper 5.2"): a word followed by that exact version is the model name."""
+    - a mishearing mixing English words with non-dictionary tokens is context-gated with "?" (or keeps
+      its explicit [cues]), except when the non-dictionary tokens are the term's own version number
+      ("Fable 5.2 | paper 5.2"): a word followed by that exact version is the model name;
+    - bare terms (no aliases) that cannot affect canonicalization are dropped when recognition hints
+      are unused ("speech" / "mixed")."""
+    if uses_hints is None:
+        uses_hints = engine_uses_hints()
     known = set()
     for existing in vocabulary_lines(vocabulary_text):
         for m in existing.split("|")[1:]:
-            known.add(m.strip().lstrip("!?").split(" [", 1)[0].strip().lower())
+            core = parse_alias(m)[1].lower()
+            if core:
+                known.add(core)
     term, *mishearings = [x.strip() for x in line.split("|")]
     versions = {w for w in term.split() if re.fullmatch(r"\d+(\.\d+)+", w)}
     keep = []
     for m in mishearings:
-        bare = m.lstrip("!").strip()
-        if bare.lstrip("?").split(" [", 1)[0].lower() in known:
+        prefix, core, cues = parse_alias(m)
+        if not core or core.lower() == term.lower() or core.lower() in known:
             continue
-        english = [is_dictionary_word(w) for w in bare.split()]
+        known.add(core.lower())
+        words = core.split()
+        english = [is_dictionary_word(w) for w in words]
         if all(english):
-            keep.append(bare)
+            if cues:
+                keep.append(f"{'' if prefix == '!' else prefix}{core}{cues}")
+            else:
+                keep.append(core)
         elif not any(english):
             keep.append(m)
-        elif all(e or w in versions for w, e in zip(bare.split(), english)):
-            keep.append(bare)
-    if not keep and term in vocabulary_terms(vocabulary_text):
-        return None
+        elif all(e or w in versions for w, e in zip(words, english)):
+            if cues:
+                keep.append(f"{'' if prefix == '!' else prefix}{core}{cues}")
+            else:
+                keep.append(f"{'?' if prefix == '?' else ''}{core}")
+        else:
+            if cues:
+                keep.append(f"{'' if prefix == '!' else prefix}{core}{cues}")
+            else:
+                keep.append(f"?{core}")
+    if not keep:
+        if term in vocabulary_terms(vocabulary_text):
+            return None
+        if not uses_hints and (mishearings or not can_canonicalize_bare_term(term)):
+            return None
     return " | ".join([term] + keep)
 
 
@@ -429,7 +520,9 @@ proposals: vocabulary lines in the rule format that would fix errors you flagged
 what a rule can fix safely: a technical term or name, or a mishearing of one. Never propose a rule for an
 ordinary word misheard as another ordinary word ("whether" for "weather") unless the phrase only occurs in
 technical talk, because it would rewrite normal speech. Do not repeat a line already in either vocabulary
-file. Prefer adding a mishearing to an existing term over adding a new term."""
+file. Prefer adding a mishearing to an existing term over adding a new term. When `uses_recognition_hints`
+is false, do not propose bare terms without `| mishearing` unless canonical spelling/casing alone fixes a
+flagged error (never bare single dictionary words)."""
 
 SCHEMA = {
     "type": "object",
@@ -475,17 +568,23 @@ def checked_flags(raw, typed_by_date):
     return out
 
 
-def checked_proposals(raw, existing_lines, known_lines, dates, vocabulary_text=""):
+def checked_proposals(raw, existing_lines, known_lines, dates, vocabulary_text="", uses_hints=None):
     out = []
+    known_keys = {proposal_key(l) for l in known_lines}
+    existing_keys = {proposal_key(l) for l in existing_lines}
     for p in raw or []:
         line = p.get("line")
         if line_problem(line, existing_lines):
             continue
-        line = safe_line(line.strip(), vocabulary_text)
-        if not line or line in existing_lines or line in known_lines:
+        line = safe_line(line.strip(), vocabulary_text, uses_hints=uses_hints)
+        if not line:
             continue
-        known_lines.add(line.strip())
-        out.append({"line": line.strip(), "reason": str(p.get("reason") or ""),
+        key = proposal_key(line)
+        if line in existing_lines or key in existing_keys or line in known_lines or key in known_keys:
+            continue
+        known_lines.add(line)
+        known_keys.add(key)
+        out.append({"line": line, "reason": str(p.get("reason") or ""),
                     "dates": [d for d in p.get("dates") or [] if d in dates]})
     return out
 
@@ -634,14 +733,9 @@ def recognition_hints(bundled_text, user_text):
 
 
 def fingerprint(cfg, recs, user_text, bundled_text):
-    """Everything that changes what the recognizer hears: binary, engine, term list, audio."""
-    engine = "dictation"
-    try:
-        with open(PREFERENCES, "rb") as f:
-            engine = plistlib.load(f).get("recognitionEngine", engine)
-    except (OSError, plistlib.InvalidFileException):
-        pass
-    terms = recognition_hints(bundled_text, user_text)
+    """Everything that changes what the recognizer hears: binary, engine, term list (if used), audio."""
+    engine = recognition_engine()
+    terms = recognition_hints(bundled_text, user_text) if engine_uses_hints(engine) else []
     st = os.stat(cfg["murmur"])
     parts = [cfg["murmur"], str(st.st_size), str(int(st.st_mtime)), engine, "\n".join(terms)]
     parts += [f"{rid}:{os.path.getsize(wav)}:{int(os.path.getmtime(wav))}" for rid, _, wav, _ in recs]
@@ -729,6 +823,7 @@ def with_lines(text, lines, heading=None):
 def label(paths, cfg, pending, typed_by_date, labels, proposals, user_text, bundled_text, run_date, log, persist=True):
     """Labels pending dictations in chunks, storing results and advancing labelled_through after each.
     Returns (labelled dictations, flags, cost, error)."""
+    uses_hints = engine_uses_hints()
     existing = set(vocabulary_lines(user_text)) | set(vocabulary_lines(bundled_text))
     known = {p["line"] for p in proposals}
     labelled, flags, cost = [], [], 0.0
@@ -738,6 +833,7 @@ def label(paths, cfg, pending, typed_by_date, labels, proposals, user_text, bund
         data = {
             "about_me": read_text(paths.about),
             "rule_format": rule_format(bundled_text),
+            "uses_recognition_hints": uses_hints,
             "bundled_vocabulary": bundled_text,
             "personal_vocabulary": user_text,
             "recurring_errors": recurring_errors(labels, typed_by_date)[:60],
@@ -761,7 +857,7 @@ def label(paths, cfg, pending, typed_by_date, labels, proposals, user_text, bund
             if json.dumps(row, sort_keys=True) not in have:
                 labels.append(row)
         for p in checked_proposals(output.get("proposals"), existing, known, set(chunk_typed),
-                                   bundled_text + "\n" + user_text):
+                                   bundled_text + "\n" + user_text, uses_hints=uses_hints):
             proposals.append(dict(p, proposed_at=run_date, status="pending", why="", tries=0))
         if persist:
             write_jsonl(paths.labels, labels)
@@ -804,18 +900,33 @@ def gate(paths, cfg, store, typed_all, labels, pending_props, user_text, bundled
     eval_refs = {rid: ref for rid, _, _, ref in ev.recs}
     eval_ids = sorted(eval_heard)
     base_errors = sum(s[0] for s in base_scores.values()) if base_scores else None
+    all_inputs = heard + guard + [eval_heard[rid] for rid in eval_ids]
+    n_heard, n_guard = len(heard), len(guard)
 
+    uses_hints = engine_uses_hints()
+    base_hints = recognition_hints(bundled_text, user_text) if uses_hints else []
     verdicts = {}
-    base_hints = recognition_hints(bundled_text, user_text)
+    first_eval = {}
+    seen_keys = set()
     for p in pending_props:
-        with temp_vocabulary(with_lines(user_text, [p["line"]])) as candidate:
-            out = canonicalize(cfg, heard + guard + [eval_heard[rid] for rid in eval_ids], candidate)
-        cand, cand_guard, cand_eval = out[:len(heard)], out[len(heard):len(heard) + len(guard)], out[len(heard) + len(guard):]
+        line = p["line"]
+        key = proposal_key(line)
+        if key in seen_keys:
+            if line not in verdicts:
+                verdicts[line] = {"fixes": [], "unverified": [], "why": "duplicate proposal",
+                                  "deferred": False, "changes_hints": False}
+            continue
+        seen_keys.add(key)
+        with temp_vocabulary(with_lines(user_text, [line])) as candidate:
+            out = canonicalize(cfg, all_inputs, candidate)
+        cand, cand_guard, cand_eval = out[:n_heard], out[n_heard:n_heard + n_guard], out[n_heard + n_guard:]
         cand_errors = sum(word_errors(t, eval_refs[rid])[0] for rid, t in zip(eval_ids, cand_eval)) if base_scores else None
         v = text_gate(with_heard, baseline, cand, by_date, guard, expected, cand_guard, base_errors, cand_errors)
         v["deferred"] = base_errors is None
-        v["changes_hints"] = recognition_hints(bundled_text, with_lines(user_text, [p["line"]])) != base_hints
-        verdicts[p["line"]] = v
+        v["changes_hints"] = uses_hints and recognition_hints(bundled_text, with_lines(user_text, [line])) != base_hints
+        verdicts[line] = v
+        if not v["why"]:
+            first_eval[line] = (cand, cand_errors)
 
     term_lines = [l for l, v in verdicts.items() if not v["why"] and v["changes_hints"]]
     if term_lines:
@@ -834,10 +945,76 @@ def gate(paths, cfg, store, typed_all, labels, pending_props, user_text, bundled
         for l in term_lines:
             verdicts[l].update(why=why, deferred=deferred)
 
-    passing = sorted((l for l, v in verdicts.items() if not v["why"]), key=lambda l: -len(verdicts[l]["fixes"]))
-    for l in passing[cfg["max_rules"]:]:
-        verdicts[l].update(why="over the weekly limit", deferred=True)
-    return passing[:cfg["max_rules"]], verdicts
+    passing = sorted((l for l, v in verdicts.items() if not v["why"]),
+                     key=lambda l: (-len(verdicts[l]["fixes"]), -len(proposal_key(l)[1]), l))
+
+    accepted = []
+    cumulative_text = user_text
+    cur_baseline = baseline
+    cur_eval_errors = base_errors
+    for line in passing:
+        if not accepted:
+            if cfg["max_rules"] <= 0:
+                verdicts[line].update(why="over the weekly limit", deferred=True)
+                continue
+            accepted.append(line)
+            verdicts[line]["accepted"] = True
+            cumulative_text = with_lines(user_text, accepted)
+            cur_baseline, cur_eval_errors = first_eval[line]
+            continue
+
+        effective = safe_line(line, bundled_text + "\n" + cumulative_text, uses_hints=uses_hints)
+        if not effective:
+            verdicts[line].update(fixes=[], why="already covered by an accepted rule", deferred=False)
+            continue
+
+        merge_idx, merged_line = None, None
+        for idx, acc in enumerate(accepted):
+            merged = merge_rule_lines(acc, effective)
+            if merged is not None:
+                merge_idx, merged_line = idx, merged
+                break
+
+        if merge_idx is None and len(accepted) >= cfg["max_rules"]:
+            verdicts[line].update(why="over the weekly limit", deferred=True)
+            continue
+
+        trial = list(accepted)
+        if merge_idx is not None:
+            trial[merge_idx] = merged_line
+        else:
+            trial.append(effective)
+        with temp_vocabulary(with_lines(user_text, trial)) as candidate:
+            out = canonicalize(cfg, all_inputs, candidate)
+        cand, cand_guard, cand_eval = out[:n_heard], out[n_heard:n_heard + n_guard], out[n_heard + n_guard:]
+        cand_errors = sum(word_errors(t, eval_refs[rid])[0] for rid, t in zip(eval_ids, cand_eval)) if base_scores else None
+        v = text_gate(with_heard, cur_baseline, cand, by_date, guard, expected, cand_guard, cur_eval_errors, cand_errors)
+        if v["why"]:
+            why = "already covered by an accepted rule" if v["why"] == "fixes nothing" else v["why"]
+            verdicts[line].update(fixes=v["fixes"], unverified=v["unverified"], why=why, deferred=False)
+            continue
+
+        verdicts[line].update(fixes=v["fixes"], unverified=[], why=None, deferred=False, accepted=True)
+        if merge_idx is not None:
+            old_acc = accepted[merge_idx]
+            accepted[merge_idx] = merged_line
+            if merged_line != old_acc:
+                verdicts[merged_line] = {
+                    "fixes": verdicts[old_acc]["fixes"] + v["fixes"],
+                    "unverified": [],
+                    "why": None,
+                    "deferred": False,
+                    "changes_hints": verdicts[old_acc]["changes_hints"] or verdicts[line]["changes_hints"],
+                    "accepted": True,
+                }
+        else:
+            accepted.append(effective)
+            if effective != line:
+                verdicts[effective] = dict(verdicts[line])
+        cumulative_text = with_lines(user_text, accepted)
+        cur_baseline, cur_eval_errors = cand, cand_errors
+
+    return accepted, verdicts
 
 
 def schedule_due(last_success, now):
@@ -929,18 +1106,33 @@ def run_locked(paths, dry_run, log):
         return finish(paths, cfg, report, labels, store, user_text, bundled_text, None, [], {}, {}, log)
 
     # A crash between writing the vocabulary and marking proposals applied leaves them pending.
+    uses_hints = engine_uses_hints()
     in_file = set(vocabulary_lines(user_text))
+    in_file_keys = {proposal_key(l) for l in in_file}
     for p in proposals:
-        if p["status"] == "pending" and p["line"] in in_file and not dry_run:
-            p["status"], p["why"] = "applied", "found in the vocabulary file"
+        if p["status"] == "pending" and (p["line"] in in_file or proposal_key(p["line"]) in in_file_keys):
+            if not dry_run:
+                p["status"], p["why"] = "applied", "found in the vocabulary file"
+    to_gate = []
+    seen_keys = set()
     for p in proposals:  # proposals stored before safe_line existed, or made redundant since
-        if p["status"] == "pending":
-            line = safe_line(p["line"], bundled_text + "\n" + user_text)
-            if not line and not dry_run:
+        if p["status"] != "pending":
+            continue
+        if p["line"] in in_file or proposal_key(p["line"]) in in_file_keys:
+            continue
+        line = safe_line(p["line"], bundled_text + "\n" + user_text, uses_hints=uses_hints)
+        if not line:
+            if not dry_run:
                 p["status"], p["why"] = "rejected", "adds nothing the vocabulary lacks"
-            elif line:
-                p["line"] = line
-    to_gate = [p for p in proposals if p["status"] == "pending" and p["line"] not in in_file]
+            continue
+        key = proposal_key(line)
+        if key in seen_keys:
+            if not dry_run:
+                p["status"], p["why"] = "rejected", "duplicate proposal"
+            continue
+        seen_keys.add(key)
+        p["line"] = line
+        to_gate.append(p)
     ev = Eval(paths, cfg, bundled_text, persist=not dry_run)
     accepted, verdicts = gate(paths, cfg, store, typed_by_date, labels, to_gate, user_text, bundled_text, ev, log, guards)
 
@@ -949,16 +1141,19 @@ def run_locked(paths, dry_run, log):
         stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         backup = f"Vocabulary-{stamp}.txt"
         if accepted and read_text(paths.user_vocabulary) != user_text:
-            for line in accepted:
-                verdicts[line].update(why="the vocabulary file changed during the run", deferred=True)
+            for v in verdicts.values():
+                if v.get("accepted") or v.get("why") == "already covered by an accepted rule":
+                    v.update(why="the vocabulary file changed during the run", deferred=True, accepted=False)
             accepted = []
         if accepted:
             write_atomic(os.path.join(paths.backups, backup), user_text)
             write_atomic(paths.user_vocabulary, with_lines(user_text, accepted, f"Weekly tune {run_date}"))
         for p in to_gate:
             v = verdicts[p["line"]]
-            if p["line"] in accepted:
+            if v.get("accepted"):
                 p.update(status="applied", why="", backup=backup, applied_at=run_date)
+            elif v["why"] == "already covered by an accepted rule":
+                p.update(status="rejected", why=v["why"])
             else:
                 p["why"] = v["why"]
                 if v["deferred"] or unreachable:
@@ -1042,7 +1237,9 @@ def finish(paths, cfg, report, labels, store, user_text, bundled_text, ev, accep
     if not accepted:
         lines.append("- nothing")
     gone = {p["line"] for p in rejected}
-    waiting = [(l, v["why"]) for l, v in verdicts.items() if l not in accepted and l not in gone]
+    waiting = [(l, v["why"]) for l, v in verdicts.items()
+               if not v.get("accepted") and l not in accepted and l not in gone
+               and (dry or l not in gated or gated[l].get("status") == "pending")]
     if waiting:
         lines += ["", "## Still pending", ""]
         lines += [f"- `{l}`: {why}" + (f" (try {gated[l].get('tries', 0)})" if l in gated else "") for l, why in waiting]

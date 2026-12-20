@@ -5,6 +5,7 @@ Murmur (canonicalize, transcribe) is replaced by a small Python stand-in and `cl
 so nothing here runs the real tools or touches the real tuning folder."""
 import json
 import os
+import plistlib
 import re
 import shutil
 import sqlite3
@@ -24,7 +25,7 @@ def fake_canonicalize(cfg, texts, user_file):
     rules = []
     for line in tune.vocabulary_lines(tune.read_text(user_file)):
         parts = [p.strip() for p in line.split("|")]
-        rules += [(m.lstrip("!"), parts[0]) for m in parts[1:]]
+        rules += [(tune.parse_alias(m)[1], parts[0]) for m in parts[1:] if tune.parse_alias(m)[1]]
     out = []
     for text in texts:
         text = tune.flatten(text)
@@ -200,12 +201,14 @@ class LineTests(unittest.TestCase):
     existing = {"Tailscale", "TouchDeck | touch desk"}
 
     def test_valid_lines(self):
-        for line in ("Ollama", "Ollama | all up | a llama", "Murmur | !mural", "GPT-6.1 Sol | GPT 6.1 soul"):
+        for line in ("Ollama", "Ollama | all up | a llama", "Murmur | !mural", "GPT-6.1 Sol | GPT 6.1 soul",
+                     "Fable 5.2 | ?paper v5.2", "Murmur | ?mural [voice dictation]"):
             self.assertIsNone(tune.line_problem(line, self.existing), line)
 
     def test_invalid_lines(self):
-        for line in ("", "Two\nlines", "x" * 121, "Term # note", "| orphan", "Term | ", "Term | !",
-                     "Term | term", "Term | a | b | c | d | e | f | g", "Tailscale", "TouchDeck | touch desk", None):
+        for line in ("", "Two\nlines", "x" * 121, "Term # note", "| orphan", "Term | ", "Term | !", "Term | ?",
+                     "Term | foo []", "Term | term", "Term | ?term", "Term | a | b | c | d | e | f | g",
+                     "Tailscale", "TouchDeck | touch desk", None):
             self.assertIsNotNone(tune.line_problem(line, self.existing), repr(line))
 
 
@@ -224,14 +227,32 @@ class SafeLineTests(unittest.TestCase):
 
     def test_mixed_mishearings_that_would_fire_everywhere_are_dropped(self):
         self.assertEqual(tune.safe_line("Fable 5.2 | paper v5.2 | fabel", self.vocabulary),
-                         "Fable 5.2 | fabel")
+                         "Fable 5.2 | ?paper v5.2 | fabel")
 
     def test_a_word_before_the_terms_own_version_is_the_model_name(self):
         self.assertEqual(tune.safe_line("Fable 5.2 | favorable 5.2 | paper 5.2 | paper 6.2", self.vocabulary),
-                         "Fable 5.2 | favorable 5.2 | paper 5.2")
+                         "Fable 5.2 | favorable 5.2 | paper 5.2 | ?paper 6.2")
 
     def test_a_new_term_without_mishearings_is_kept(self):
         self.assertEqual(tune.safe_line("Ollama", self.vocabulary), "Ollama")
+
+    def test_mixed_aliases_emit_question_mark_and_preserve_cues(self):
+        self.assertEqual(tune.safe_line("Fable 5.2 | !paper v5.2", self.vocabulary), "Fable 5.2 | ?paper v5.2")
+        self.assertEqual(tune.safe_line("Fable 5.2 | ?paper v5.2 [model]", self.vocabulary),
+                         "Fable 5.2 | ?paper v5.2 [model]")
+        self.assertEqual(tune.safe_line("Fable 5.2 | paper v5.2 [model]", self.vocabulary),
+                         "Fable 5.2 | paper v5.2 [model]")
+        self.assertEqual(tune.safe_line("Astra 6.3 | Astra 613 | !Astra 613", self.vocabulary),
+                         "Astra 6.3 | Astra 613")
+
+    def test_bare_terms_under_hintless_engine_only_keep_canonicalizable_terms(self):
+        self.assertIsNone(tune.safe_line("Bevel", self.vocabulary, uses_hints=False))
+        self.assertIsNone(tune.safe_line("Obsidian", self.vocabulary, uses_hints=False))
+        self.assertIsNone(tune.safe_line("new thread", self.vocabulary, uses_hints=False))
+        self.assertEqual(tune.safe_line("Bevel", self.vocabulary, uses_hints=True), "Bevel")
+        self.assertEqual(tune.safe_line("CLAUDE.md", self.vocabulary, uses_hints=False), "CLAUDE.md")
+        self.assertEqual(tune.safe_line("TouchDeck", "", uses_hints=False), "TouchDeck")
+        self.assertEqual(tune.safe_line("Bevel | beval", self.vocabulary, uses_hints=False), "Bevel | beval")
 
 
 class ScoreTests(unittest.TestCase):
@@ -382,6 +403,137 @@ class RunTests(Folder):
         self.assertEqual(status["BluWidget | bloo widjet"], "undone")
         self.assertEqual(tune.undo(log=lambda *a: None), 1)
         self.assertEqual(self.read(self.vocabulary), before)
+
+
+class EngineAndDedupeTests(Folder):
+    def write_prefs(self, name, data):
+        prefs = os.path.join(self.root, f"{name}.plist")
+        with open(prefs, "wb") as f:
+            plistlib.dump(data, f)
+        return prefs
+
+    def test_fingerprint_defaults_to_speech_and_ignores_hints_for_speech_and_mixed(self):
+        paths = tune.tuning_paths()
+        cfg = tune.load_config(paths)
+        recs = tune.recordings(paths)
+        missing_prefs = os.path.join(self.root, "no-such.plist")
+        speech_prefs = self.write_prefs("speech", {"recognitionEngine": "speech"})
+        mixed_prefs = self.write_prefs("mixed", {"recognitionEngine": "mixed"})
+        dictation_prefs = self.write_prefs("dictation", {"recognitionEngine": "dictation"})
+
+        with mock.patch.object(tune, "PREFERENCES", missing_prefs):
+            self.assertEqual(tune.recognition_engine(), "speech")
+            fp_default_a = tune.fingerprint(cfg, recs, "TermA\n", "")
+            fp_default_b = tune.fingerprint(cfg, recs, "TermA\nTermB\n", "")
+            self.assertEqual(fp_default_a, fp_default_b)
+
+        with mock.patch.object(tune, "PREFERENCES", speech_prefs):
+            fp_speech = tune.fingerprint(cfg, recs, "TermA\n", "")
+            self.assertEqual(fp_default_a, fp_speech)
+
+        with mock.patch.object(tune, "PREFERENCES", mixed_prefs):
+            fp_mixed_a = tune.fingerprint(cfg, recs, "TermA\n", "")
+            fp_mixed_b = tune.fingerprint(cfg, recs, "TermA\nTermB\n", "")
+            self.assertEqual(fp_mixed_a, fp_mixed_b)
+            self.assertNotEqual(fp_mixed_a, fp_speech)
+
+        with mock.patch.object(tune, "PREFERENCES", dictation_prefs):
+            fp_dict_a = tune.fingerprint(cfg, recs, "TermA\n", "")
+            fp_dict_b = tune.fingerprint(cfg, recs, "TermA\nTermB\n", "")
+            self.assertNotEqual(fp_dict_a, fp_dict_b)
+
+    def test_gate_skips_audio_retranscription_on_hint_changes_under_speech_and_mixed(self):
+        for engine, expect_retranscribe in (("speech", False), ("mixed", False), ("dictation", True)):
+            with self.subTest(engine=engine):
+                prefs = self.write_prefs(engine, {"recognitionEngine": engine})
+                with mock.patch.object(tune, "PREFERENCES", prefs), \
+                        mock.patch.object(tune, "transcribe", wraps=fake_transcribe) as tr:
+                    self.assertEqual(self.run_tune(dry_run=True), 0)
+                    # 1 call for baseline eval recordings; only dictation re-transcribes for hint changes.
+                    self.assertEqual(tr.call_count, 2 if expect_retranscribe else 1)
+
+    def test_duplicate_and_overlapping_proposals_collapse_into_one_slot(self):
+        d4 = "2026-01-06T11:00:00Z"
+        d5 = "2026-01-06T12:00:00Z"
+        d6 = "2026-01-06T13:00:00Z"
+        history = [
+            {"app": "Notes", "date": D1, "heard": "ask yash rajan about it", "text": "ask yash rajan about it"},
+            {"app": "Notes", "date": D2, "heard": "ask yash raja about it", "text": "ask yash raja about it"},
+            {"app": "Notes", "date": D3, "heard": "ask yash wadi about it", "text": "ask yash wadi about it"},
+            {"app": "Notes", "date": d4, "heard": "ask yash rajesh about it", "text": "ask yash rajesh about it"},
+            {"app": "Notes", "date": d5, "heard": "run astra 613 now", "text": "run astra 613 now"},
+            {"app": "Notes", "date": d6, "heard": "play balatri later", "text": "play balatri later"},
+        ]
+        self.write(os.path.join(self.root, "Murmur", "History.jsonl"), "".join(json.dumps(h) + "\n" for h in history))
+        cfg_path = os.path.join(self.tuning, "config.json")
+        cfg = json.loads(self.read(cfg_path))
+        cfg["max_rules_per_week"] = 3
+        self.write(cfg_path, json.dumps(cfg))
+
+        # Pre-seed duplicate/overlapping pending proposals as from prior runs
+        preexisting = [
+            {"line": "Yashraj | yash rajan | yash raja | yash wadi", "reason": "name", "dates": [D1, D2, D3],
+             "proposed_at": "2026-01-01", "status": "pending", "why": "", "tries": 0},
+            {"line": "Yashraj | yash wadi | yash rajan | yash raja", "reason": "perm", "dates": [D1, D2, D3],
+             "proposed_at": "2026-01-02", "status": "pending", "why": "", "tries": 0},
+            {"line": "Yashraj | yash rajan | yash raja", "reason": "subset", "dates": [D1, D2],
+             "proposed_at": "2026-01-03", "status": "pending", "why": "", "tries": 0},
+            {"line": "Yashraj | yash raja | yash rajesh", "reason": "partial overlap", "dates": [D2, d4],
+             "proposed_at": "2026-01-04", "status": "pending", "why": "", "tries": 0},
+            {"line": "Astra 6.3 | astra 613", "reason": "model", "dates": [d5],
+             "proposed_at": "2026-01-04", "status": "pending", "why": "", "tries": 0},
+            {"line": "Astra 6.3 | !astra 613", "reason": "bang dupe", "dates": [d5],
+             "proposed_at": "2026-01-04", "status": "pending", "why": "", "tries": 0},
+            {"line": "Astra | astra 613", "reason": "same mishearing", "dates": [d5],
+             "proposed_at": "2026-01-04", "status": "pending", "why": "", "tries": 0},
+            {"line": "Balatro | balatri", "reason": "game", "dates": [d6],
+             "proposed_at": "2026-01-04", "status": "pending", "why": "", "tries": 0},
+        ]
+        tune.write_jsonl(os.path.join(self.tuning, "proposals.jsonl"), preexisting)
+
+        claude_result = {
+            "type": "result", "is_error": False, "total_cost_usd": 0.1,
+            "structured_output": {
+                "flags": [
+                    {"date": D1, "heard": "yash rajan", "meant": "Yashraj", "confidence": "high", "kind": "name"},
+                    {"date": D2, "heard": "yash raja", "meant": "Yashraj", "confidence": "high", "kind": "name"},
+                    {"date": D3, "heard": "yash wadi", "meant": "Yashraj", "confidence": "high", "kind": "name"},
+                    {"date": d4, "heard": "yash rajesh", "meant": "Yashraj", "confidence": "high", "kind": "name"},
+                    {"date": d5, "heard": "astra 613", "meant": "Astra 6.3", "confidence": "high", "kind": "term"},
+                    {"date": d6, "heard": "balatri", "meant": "Balatro", "confidence": "high", "kind": "term"},
+                ],
+                "proposals": [
+                    {"line": "Astra 6.3 | !astra 613", "reason": "dupe from claude", "dates": [d5]},
+                    {"line": "Bevel", "reason": "bare dict word", "dates": [d6]},
+                ],
+            },
+        }
+        self.write(os.path.join(self.root, "bin", "result.json"), json.dumps(claude_result))
+
+        prefs = self.write_prefs("speech", {"recognitionEngine": "speech"})
+        with mock.patch.object(tune, "PREFERENCES", prefs):
+            self.assertEqual(self.run_tune(dry_run=False), 0)
+
+        vocab_lines = tune.vocabulary_lines(self.read(self.vocabulary))
+        # All 3 distinct targets fit in max_rules_per_week=3; Yashraj aliases merged into 1 line!
+        self.assertIn("Yashraj | yash rajan | ?yash raja | ?yash wadi | ?yash rajesh", vocab_lines)
+        self.assertIn("Astra 6.3 | astra 613", vocab_lines)
+        self.assertIn("Balatro | balatri", vocab_lines)
+        self.assertNotIn("Astra 6.3 | !astra 613", vocab_lines)
+        self.assertNotIn("Astra | astra 613", vocab_lines)
+        self.assertNotIn("Bevel", vocab_lines)
+        # Only KnownTerm + 3 accepted rules
+        self.assertEqual(len(vocab_lines), 4)
+
+        by_line = {p["line"]: p for p in self.jsonl("proposals.jsonl")}
+        self.assertEqual(by_line["Yashraj | yash rajan | ?yash raja | ?yash wadi"]["status"], "applied")
+        self.assertEqual(by_line["Yashraj | ?yash raja | ?yash rajesh"]["status"], "applied")
+        self.assertEqual(by_line["Yashraj | yash wadi | yash rajan | yash raja"]["status"], "rejected")
+        self.assertEqual(by_line["Yashraj | yash rajan | ?yash raja"]["status"], "rejected")
+        self.assertEqual(by_line["Astra 6.3 | !astra 613"]["status"], "rejected")
+        self.assertEqual(by_line["Astra | astra 613"]["status"], "rejected")
+        self.assertEqual(by_line["Balatro | balatri"]["status"], "applied")
+        self.assertNotIn("Bevel", by_line)
 
 
 class ScheduleTests(unittest.TestCase):
