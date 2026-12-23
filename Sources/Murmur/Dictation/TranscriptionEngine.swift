@@ -54,6 +54,10 @@ enum TranscriptionEngine {
         ProcessInfo.processInfo.environment["MURMUR_FAST_RESULTS"] == "1"
     }
 
+    /// Whether a dictation runs the preview recognizer: to show words live, and as a voter in `.voted`
+    /// even when nothing shows them.
+    static func needsPreview(_ kind: Kind, live: Bool) -> Bool { !usesFastResults && (live || kind == .voted) }
+
     static func makeAnalyzer(for module: any SpeechModule, vocabulary: Vocabulary) async throws -> SpeechAnalyzer {
         let analyzer = SpeechAnalyzer(modules: [module], options: options)
         if module is DictationTranscriber {
@@ -145,7 +149,8 @@ enum TranscriptionEngine {
     /// recognizer says so, or when it ends before the point up to which results are
     /// final (on a reused analyzer, `finalize(through:)` results can arrive with
     /// `isFinal == false`).
-    static func results(of module: any SpeechModule) -> AsyncThrowingStream<LiveTranscript.Segment, any Error> {
+    /// `onFailure` hears about an error at once, even before anyone reads the stream.
+    static func results(of module: any SpeechModule, onFailure: (() -> Void)? = nil) -> AsyncThrowingStream<LiveTranscript.Segment, any Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 func segment(_ range: CMTimeRange, _ text: AttributedString, _ isFinal: Bool,
@@ -182,6 +187,7 @@ enum TranscriptionEngine {
                     }
                     continuation.finish()
                 } catch {
+                    onFailure?()
                     continuation.finish(throwing: error)
                 }
             }

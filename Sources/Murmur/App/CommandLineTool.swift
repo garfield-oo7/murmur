@@ -30,7 +30,8 @@ enum CommandLineTool {
             run { try await SMAppService.mainApp.unregister() }
         case "--help", "-h":
             print("""
-                usage: Murmur [--transcribe [--engine dictation|transcription|voted|hinglish] [--word-model TEXT] [--translate] [--realtime [--captions]]
+                usage: Murmur [--transcribe [--engine dictation|transcription|voted|hinglish] [--word-model TEXT] [--translate]
+                                            [--realtime [--captions] [--warm]]
                                             [--user-vocabulary FILE] [--json] AUDIO... |
                                --canonicalize [--user-vocabulary FILE] | --status | --unregister-login-item]
                   --transcribe AUDIO...      print what Murmur would type for each audio file (the raw
@@ -44,6 +45,8 @@ enum CommandLineTool {
                                              englishTailSec and hinglishTailSec, the audio each recognizer had
                                              not settled at release, or -1)
                       --captions             also every live caption, in order (JSON: captions)
+                      --warm                 have recognizers ready before each file, like the app between
+                                             dictations (JSON: startMs is the wait before the first audio)
                     --json                   instead, print one JSON object per file:
                                              {"file", "heard", "text", "engine"} plus translationMs if translated
                                              (not with --realtime)
@@ -69,6 +72,7 @@ enum CommandLineTool {
         /// `.voted`: how the user writes. Without one, only the recognizers vote.
         var wordModel: WordModel?
         var captions = false
+        var warm = false
         var files: [String] = []
     }
 
@@ -98,6 +102,8 @@ enum CommandLineTool {
                 options.realtime = true
             case "--captions":
                 options.captions = true
+            case "--warm":
+                options.warm = true
             case "--user-vocabulary":
                 guard let path = rest.popFirst() else { usageError("--user-vocabulary needs a file") }
                 options.userVocabulary = URL(filePath: path)
@@ -163,9 +169,11 @@ enum CommandLineTool {
         if options.translate && kind != .mixed { usageError("--translate requires --engine hinglish") }
         let live = options.realtime || kind == .voted
         if live { await reserveInstalledModels(kind) }
+        let spares = SpareRecognizers()
         for file in options.files {
             if kind != .dictation, live {
-                try await transcribeLive(file, kind: kind, vocabulary: vocabulary, options: options)
+                if options.warm { await spares.prepare(.init(vocabulary: vocabulary, live: true, engine: kind), vocabulary: vocabulary) }
+                try await transcribeLive(file, kind: kind, vocabulary: vocabulary, spares: spares, options: options)
                 continue
             }
             if kind == .mixed {
@@ -232,17 +240,20 @@ enum CommandLineTool {
 
     /// A whole dictation session fed from the file at speaking speed, released when the audio ends.
     private static func transcribeLive(_ file: String, kind: TranscriptionEngine.Kind, vocabulary: Vocabulary,
-                                       options: Options) async throws {
+                                       spares: SpareRecognizers, options: Options) async throws {
         var captions: [(String, String)] = []
         let session = DictationSession(pressedAt: .now, engine: kind, vocabulary: vocabulary,
-                                       translatesHindi: options.translate, wordModel: options.wordModel, testAudio: URL(filePath: file))
+                                       translatesHindi: options.translate, spares: spares, wordModel: options.wordModel,
+                                       testAudio: URL(filePath: file))
         session.onLiveText = { captions.append(($0, $1)) }
+        let pressed = ContinuousClock.now
         try await session.start()
+        let startTime = ContinuousClock.now - pressed
         await session.testAudioEnded()
         let atRelease = captions.last ?? ("", "")
         let text = try await session.finish()
         try printResult(file: file, raw: session.heard, text: text, kind: kind, options: options, clock: nil,
-                        captions: (atRelease, captions), timings: session.timings)
+                        captions: (atRelease, captions), timings: session.timings, startTime: startTime)
     }
 
     private static func fileWords(_ file: String, _ module: SpeechTranscriber) async throws -> [RecognizedWord] {
@@ -255,7 +266,7 @@ enum CommandLineTool {
     private static func printResult(file: String, raw: String, text: String, kind: TranscriptionEngine.Kind,
                                     options: Options, clock: LatencyClock?, translationTime: Duration? = nil,
                                     captions: (atRelease: (String, String), all: [(String, String)])? = nil,
-                                    timings: DictationSession.Timings? = nil) throws {
+                                    timings: DictationSession.Timings? = nil, startTime: Duration? = nil) throws {
         if options.json {
             var object: [String: Any] = ["file": file, "heard": raw, "text": text, "engine": kind.rawValue]
             if let translationTime { object["translationMs"] = translationTime / .milliseconds(1) }
@@ -267,6 +278,8 @@ enum CommandLineTool {
             }
             if let timings {
                 object["voteMs"] = timings.vote.map { Int($0 / .milliseconds(1)) }
+                if let startTime { object["startMs"] = startTime / .milliseconds(1) }
+                object["prepareMs"] = timings.prepare / .milliseconds(1)
                 object["releaseMs"] = Int(timings.releaseToText / .milliseconds(1))
                 object["englishTailSec"] = timings.englishTail.map { ($0 * 100).rounded() / 100 } ?? -1
                 object["hinglishTailSec"] = timings.hinglishTail.map { ($0 * 100).rounded() / 100 } ?? -1

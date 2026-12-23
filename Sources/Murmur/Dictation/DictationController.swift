@@ -40,6 +40,8 @@ final class DictationController {
     let meter = LevelMeter()
     /// Analyzer with the vocabulary compiled in, reused across dictations.
     @ObservationIgnored let recognizer = PersistentRecognizer()
+    /// The next dictation's recognizers, made while idle.
+    @ObservationIgnored let spares = SpareRecognizers()
     @ObservationIgnored let pill: FlowPill
     let history = DictationHistory()
 
@@ -235,7 +237,8 @@ final class DictationController {
         pill.listening()
 
         refreshWordModel()
-        let session = DictationSession(pressedAt: pressedAt, recognizer: recognizer, wordModel: wordModel, meter: meter, testAudio: testAudio)
+        let session = DictationSession(pressedAt: pressedAt, recognizer: recognizer, spares: spares, wordModel: wordModel,
+                                       meter: meter, testAudio: testAudio)
         self.session = session
         evidence = TextInserter.Evidence()
         let typer = insertsText && (typesLive ?? LiveTyper.isEnabled)
@@ -476,6 +479,18 @@ final class DictationController {
             latencyMs: Int(session.timings.releaseToText / .milliseconds(1))))
     }
 
+    /// Whether a dictation shows or types its words while they are spoken.
+    private var wantsLiveText: Bool { (insertsText && (typesLive ?? LiveTyper.isEnabled)) || logsTranscripts }
+
+    /// Makes the next dictation's recognizers, or drops ones another engine left behind. Called
+    /// at launch, when a dictation ends and when the engine changes. A press that comes first, or
+    /// after a vocabulary or live-typing change, builds its own as before.
+    func prepareSpare() async {
+        guard state == .idle else { return }
+        let vocabulary = Vocabulary.load()
+        await spares.prepare(.init(vocabulary: vocabulary, live: wantsLiveText), vocabulary: vocabulary)
+    }
+
     private func reset() {
         session = nil
         typer = nil
@@ -486,6 +501,8 @@ final class DictationController {
             hotkeyModifiers = pending.modifiers
             targetApp = NSWorkspace.shared.frontmostApplication ?? pending.app
             startSession()
+        } else {
+            Task { await prepareSpare() }
         }
         relaunchIfMicrophoneStuck()
     }

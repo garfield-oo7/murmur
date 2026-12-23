@@ -78,6 +78,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if TranscriptionEngine.Kind.current == .dictation {
                 await model.dictation.recognizer.prepare(vocabulary: .load())
             }
+            await model.dictation.prepareSpare()
         }
         runSelfTestIfRequested()
     }

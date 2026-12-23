@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreMedia
 import Foundation
 import MurmurCore
@@ -35,6 +36,7 @@ final class DictationSession {
     private let vocabulary: Vocabulary
     private let translatesHindi: Bool
     private let recognizer: PersistentRecognizer?
+    private let spares: SpareRecognizers?
     private var run: PersistentRecognizer.Run?
     private var analyzer: SpeechAnalyzer?
     private var previewAnalyzer: SpeechAnalyzer?
@@ -69,7 +71,8 @@ final class DictationSession {
 
     init(pressedAt: ContinuousClock.Instant, engine: TranscriptionEngine.Kind = .current,
          vocabulary: Vocabulary = .load(), translatesHindi: Bool = UserDefaults.standard.bool(forKey: HindiTranslation.key),
-         recognizer: PersistentRecognizer? = nil, wordModel: WordModel? = nil, meter: LevelMeter? = nil, testAudio: URL? = nil) {
+         recognizer: PersistentRecognizer? = nil, spares: SpareRecognizers? = nil, wordModel: WordModel? = nil,
+         meter: LevelMeter? = nil, testAudio: URL? = nil) {
         self.pressedAt = pressedAt
         self.engineKind = engine
         self.module = TranscriptionEngine.makeModule(engine)
@@ -77,6 +80,7 @@ final class DictationSession {
         self.translatesHindi = translatesHindi
         self.caption = LiveCaption(vocabulary: vocabulary)
         self.recognizer = recognizer
+        self.spares = spares
         self.wordModel = wordModel
         self.meter = meter
         self.testAudio = testAudio
@@ -141,6 +145,14 @@ final class DictationSession {
     }
 
     private func startRecognizing() async throws {
+        // Made while idle, models already checked: go straight to the microphone.
+        if engineKind == .speech || engineKind == .voted,
+           let spare = spares?.take(.init(vocabulary: vocabulary, live: onLiveText != nil, engine: engineKind)) {
+            recognizer?.release()
+            try await startSpeechSession(spare)
+            return
+        }
+
         guard await AssetInventory.status(forModules: [module]) == .installed else {
             throw DictationError.modelNotInstalled
         }
@@ -177,27 +189,28 @@ final class DictationSession {
     /// Runs `SpeechTranscriber` in its own fresh analyzer (full accuracy, never reused across
     /// dictations) alongside a lightweight `DictationTranscriber` for smooth word-by-word live
     /// captions. Preparing both overlaps with microphone warmup.
-    private func startSpeechSession() async throws {
+    private func startSpeechSession(_ spare: SpareRecognizers.Spare? = nil) async throws {
         let preview: DictationTranscriber?
-        // `.voted` needs the preview's opinion even when nothing shows it.
-        if !TranscriptionEngine.usesFastResults, onLiveText != nil || engineKind == .voted {
+        if let spare {
+            preview = spare.preview
+        } else if TranscriptionEngine.needsPreview(engineKind, live: onLiveText != nil) {
             let candidate = TranscriptionEngine.makeLivePreviewModule()
             preview = await AssetInventory.status(forModules: [candidate]) == .installed ? candidate : nil
         } else {
             preview = nil
         }
 
-        let module = TranscriptionEngine.makeModule(engineKind, liveResults: preview == nil && onLiveText != nil)
+        let module = spare?.main ?? TranscriptionEngine.makeModule(engineKind, liveResults: preview == nil && onLiveText != nil)
         self.module = module
         // English + Hinglish: both settle on words with confidences; guesses come from the
         // preview alone.
         let hinglish = engineKind == .mixed ? TranscriptionEngine.makeHinglishModule() : nil
 
         let captureStart = ContinuousClock.now
-        async let captured = startCapture(for: module)
-        async let prepared = prepareSpeechAnalyzers(module: module, preview: preview, hinglish: hinglish)
-        let opinion = engineKind == .voted ? TranscriptionEngine.makeSecondOpinionModule() : nil
-        async let preparedOpinion = prepareOpinion(opinion)
+        async let captured = startCapture(for: module, format: spare?.format)
+        async let prepared = prepareSpeechAnalyzers(module: module, preview: preview, hinglish: hinglish, spare: spare)
+        let opinion = spare?.opinion ?? (engineKind == .voted ? TranscriptionEngine.makeSecondOpinionModule() : nil)
+        async let preparedOpinion = prepareOpinion(opinion, spare: spare)
 
         let source: any AudioSource
         do {
@@ -237,7 +250,7 @@ final class DictationSession {
         } else {
             collector = Task { [weak self] in
                 var transcript = LiveTranscript()
-                for try await segment in TranscriptionEngine.results(of: module) {
+                for try await segment in spare?.results ?? TranscriptionEngine.results(of: module) {
                     transcript.add(segment)
                     self?.lead = transcript
                     self?.publish(primary: transcript, showingItsGuess: primaryGuesses)
@@ -248,7 +261,7 @@ final class DictationSession {
         if let opinion, let opinionAnalyzer {
             opinionCollector = Task {
                 var transcript = LiveTranscript()
-                for try await segment in TranscriptionEngine.results(of: opinion) { transcript.add(segment) }
+                for try await segment in spare?.opinionResults ?? TranscriptionEngine.results(of: opinion) { transcript.add(segment) }
                 return transcript
             }
             do {
@@ -265,7 +278,7 @@ final class DictationSession {
             previewCollector = Task { [weak self] in
                 var transcript = LiveTranscript()
                 do {
-                    for try await segment in TranscriptionEngine.results(of: preview) {
+                    for try await segment in spare?.previewResults ?? TranscriptionEngine.results(of: preview) {
                         transcript.add(segment)
                         self?.guesses = transcript
                         self?.publish()
@@ -289,7 +302,8 @@ final class DictationSession {
     }
 
     /// Nil if it can't be prepared: a dictation never fails for want of a second opinion.
-    private func prepareOpinion(_ module: SpeechTranscriber?) async -> SpeechAnalyzer? {
+    private func prepareOpinion(_ module: SpeechTranscriber?, spare: SpareRecognizers.Spare?) async -> SpeechAnalyzer? {
+        if let spare { return spare.opinionAnalyzer }
         guard let module else { return nil }
         let analyzer = TranscriptionEngine.makeWordAnalyzer(for: module)
         do {
@@ -304,8 +318,10 @@ final class DictationSession {
     private func prepareSpeechAnalyzers(
         module: any SpeechModule,
         preview: DictationTranscriber?,
-        hinglish: SpeechTranscriber?
+        hinglish: SpeechTranscriber?,
+        spare: SpareRecognizers.Spare?
     ) async throws -> (SpeechAnalyzer, SpeechAnalyzer?, SpeechAnalyzer?, Duration) {
+        if let spare { return (spare.analyzer, spare.previewAnalyzer, nil, .zero) }
         let analyzer = try await TranscriptionEngine.makeAnalyzer(for: module, vocabulary: vocabulary)
         let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module])
         let hinglishAnalyzer = hinglish.map { TranscriptionEngine.makeWordAnalyzer(for: $0) }
@@ -581,15 +597,15 @@ final class DictationSession {
         }
     }
 
-    private func startCapture(for module: any SpeechModule) async throws -> any AudioSource {
+    private func startCapture(for module: any SpeechModule, format: AVAudioFormat? = nil) async throws -> any AudioSource {
         if let testAudio { return try await begin(FileSource(module: module, url: testAudio)) }
         do {
-            return try await begin(EngineSource(module: module, meter: meter))
+            return try await begin(EngineSource(module: module, format: format, meter: meter))
         } catch DictationError.microphoneStuck {
             // Only that engine is stuck; a new one opens normally. It gets longer, in case the mic
             // is slow rather than stuck.
             Self.log.error("the mic didn't open in time; trying once more")
-            return try await begin(EngineSource(module: module, meter: meter, openLimit: .seconds(8)))
+            return try await begin(EngineSource(module: module, format: format, meter: meter, openLimit: .seconds(8)))
         }
     }
 

@@ -56,6 +56,7 @@ struct SettingsView: View {
                 if TranscriptionEngine.Kind.current == .dictation {
                     Task { await model.dictation.recognizer.prepare(vocabulary: .load()) }
                 }
+                Task { await model.dictation.prepareSpare() }
             }
             if engine == TranscriptionEngine.Kind.mixed.rawValue {
                 Toggle("Type Hindi as English", isOn: $translateHindi)

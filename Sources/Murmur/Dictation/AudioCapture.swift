@@ -148,6 +148,8 @@ nonisolated final class EngineSource: AudioSource, @unchecked Sendable {
     let pipe = InputPipe()
     let name = "engine"
     private let module: any SpeechModule
+    /// The recognizer's audio format if already known, which saves asking for it at the press.
+    private let format: Unchecked<AVAudioFormat>?
     private let meter: LevelMeter?
     private let engine = AVAudioEngine()
     private let phase = Mutex(Phase.closed)
@@ -174,8 +176,9 @@ nonisolated final class EngineSource: AudioSource, @unchecked Sendable {
     /// stop() waits for the part up to the release, but no longer than this.
     static let drainLimit: Duration = .milliseconds(120)
 
-    init(module: any SpeechModule, meter: LevelMeter?, openLimit: Duration = .seconds(2)) {
+    init(module: any SpeechModule, format: AVAudioFormat? = nil, meter: LevelMeter?, openLimit: Duration = .seconds(2)) {
         self.module = module
+        self.format = format.map { Unchecked(value: $0) }
         self.meter = meter
         self.openLimit = openLimit
     }
@@ -187,7 +190,8 @@ nonisolated final class EngineSource: AudioSource, @unchecked Sendable {
         log.notice("mic: \(device.localizedName, privacy: .public)")
         let deviceID = Microphone.audioDeviceID(of: device)
         if deviceID == nil { log.error("no Core Audio device for the mic; using the system default input") }
-        let analyzerFormat = Unchecked(value: await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module]))
+        let analyzerFormat: Unchecked<AVAudioFormat?> = if let format { Unchecked(value: format.value) }
+            else { Unchecked(value: await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module])) }
         try await withCheckedThrowingContinuation { waiter in
             phase.withLock { $0 = .opening(waiter) }
             // Its own thread, because an opening that never returns would keep one of the
