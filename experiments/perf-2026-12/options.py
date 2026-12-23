@@ -19,7 +19,7 @@ def options():
     yield "Multilingual model", [(MUL, "", 1)], False
     yield "Live preview alone", [(PREVIEW, "", 1)], False
     yield "Two passes and word model", SECOND, False
-    yield "Four passes and word model", SETS["fast+slow94+mul+DT"], True
+    yield "Four passes and word model", SETS["fast+slow94+mul+DT"], False
 
 
 if __name__ == "__main__":
@@ -28,10 +28,7 @@ if __name__ == "__main__":
         g = clips(length, "tune")
         base = per_clip(right(run([(US, "")], [1], g), g), g)
         rows = [(n, texts(s, g, model) if s else run([(US, "")], [1], g), o) for n, s, o in options()]
-        voted = {}
-        for spec, some in ((SECOND + [(PREVIEW, "", .6)], [c for c in g if seconds(c) <= 8]), (SECOND, [c for c in g if seconds(c) > 8])):
-            if some: voted.update(texts(spec, some, model))
-        rows.append(("Voting, as built", voted, True))
+        rows.append(("Voting, as built", built(g, model), False))
         for name, t, o in rows:
             p, c = gain(t, g, base, o)
             out.append({"length": length, "name": name, "pct": p, **{k: c[k] for k in ("points", "low", "high", "better", "worse")}})

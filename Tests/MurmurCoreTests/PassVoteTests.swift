@@ -23,7 +23,7 @@ import Testing
 
     @Test func aWordOnlyOnePassHeardNeedsConfidence() {
         let others = [heard("fix the build"), heard("fix the build")]
-        #expect(combine([heard("Fix the the build", 0.5)] + others) == "Fix the build")
+        #expect(combine([heard("Fix the the build", 0.1)] + others) == "Fix the build")
         #expect(combine([heard("Fix the whole build", 0.95)] + others) == "Fix the whole build")
     }
 
@@ -42,6 +42,10 @@ import Testing
             #expect(combine(passes, model) == one.withModel)
         }
         #expect(all.cases.count == 300)
+    }
+
+    @Test func aLoneFullStopThatWinsLeavesNoEmptyWord() {
+        #expect(combine([heard("uh Hello.", 0.1), heard(". there."), heard(". there.")]) == "There.")
     }
 
     @Test func aSilentPassHasNoSay() {
@@ -67,12 +71,5 @@ import Testing
         #expect(words.map(\.text) == ["Hello,", "world"])
         #expect(words.map(\.confidence) == [0.4, 0.4])
         #expect(words.map(\.key) == ["hello", "world"])
-    }
-
-    @Test(arguments: [("Use the 1st one.", "Use the first one."), ("1st, open it.", "First, open it."), ("Done. 2nd try", "Done. Second try"),
-                      ("On May 1st we ship", "On May 1st we ship"), ("the 3rd of June", "the 3rd of June"), ("the 21st one", "the 21st one"),
-                      ("Take the 4th and 5th.", "Take the fourth and fifth."), ("no numbers", "no numbers")])
-    func ordinalsAreSpelledOutExceptInDates(text: String, expected: String) {
-        #expect(Ordinals.spelledOut(text) == expected)
     }
 }

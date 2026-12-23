@@ -146,7 +146,9 @@ public enum PassVote {
         var out: [(key: String?, votes: Double)] = []
         for (n, weight) in weights.enumerated() {
             let word = slot[n]
-            let amount = weight * (word.map { 0.3 + 0.7 * $0.confidence } ?? 0.5)
+            // Hearing nothing counts little: at 0.5 the vote dropped a quarter more real words from short
+            // dictations and got no more right (2026-12-24).
+            let amount = weight * (word.map { 0.3 + 0.7 * $0.confidence } ?? 0.3)
             if let i = out.firstIndex(where: { $0.key == word?.key }) { out[i].votes += amount } else { out.append((word?.key, amount)) }
         }
         let best = out.indices.max { out[$0].votes < out[$1].votes || (out[$0].votes == out[$1].votes && $0 > $1) }!
@@ -169,7 +171,8 @@ public enum PassVote {
                     text = text.prefix(1).uppercased() + text.dropFirst()
                 }
             }
-            out.append(text)
+            // A lone "." in place of a word leaves nothing.
+            if !text.isEmpty { out.append(text) }
         }
         return out.joined(separator: " ")
     }

@@ -176,7 +176,7 @@ def history():
             at = datetime.fromisoformat(e["date"].replace("Z", "+00:00")).astimezone(IST)
             if DROP[0] <= at < DROP[1]:
                 continue
-            reason = re.search(r"\((.*)\), so Murmur left", e.get("error") or "")
+            reason = re.search(r"\((.*)\), so Murmur (?:left|stopped)", e.get("error") or "")
             out.append({"at": at, "held": e["heldSeconds"], "latency": e["latencyMs"], "chars": len(e["text"]),
                         "ok": e["outcome"] == "inserted", "app": e["app"], "changed": bool(reason),
                         "reason": reason and re.sub(r"pid \d+: ", "", reason[1])})

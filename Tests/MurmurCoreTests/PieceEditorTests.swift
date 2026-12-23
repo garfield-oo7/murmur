@@ -54,7 +54,8 @@ import Testing
     func type(_ chunk: String) async { typed += 1; events.append(chunk); pending.append(chunk) }
 }
 
-@MainActor @Suite struct PieceEditorTests {
+/// One at a time: the tests that freeze the main thread would freeze the others too.
+@MainActor @Suite(.serialized) struct PieceEditorTests {
     private let live = "Check the merge cue again before we ship the new release to every user today"
     private let final = "Check the merge queue again before we ship the new release to all users today."
 

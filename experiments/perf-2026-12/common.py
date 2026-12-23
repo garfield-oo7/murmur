@@ -132,3 +132,16 @@ def compare(base, other, draws=10000, seed=1):
 
 
 GROUPS = (("short", "tune"), ("short", "heldout"), ("long", "tune"), ("long", "heldout"))
+
+
+def t_interval(base, other):
+    """(points gained, low, high) by a t interval over clips. The bootstrap is too narrow for few clips:
+    a "95%" interval over five covered the truth about 84% of the time."""
+    ids = list(base)
+    n, words = len(ids), sum(base[i][1] for i in ids)
+    d = {i: base[i][0] - other[i][0] for i in ids}
+    r = sum(d.values()) / words
+    se = (n / (n - 1) * sum((d[i] - r * base[i][1]) ** 2 for i in ids)) ** 0.5 / words
+    z, v = 1.959964, n - 1
+    t = z + (z**3 + z) / (4 * v) + (5 * z**5 + 16 * z**3 + 3 * z) / (96 * v**2) + (3 * z**7 + 19 * z**5 + 17 * z**3 - 15 * z) / (384 * v**3)
+    return tuple(round(100 * x, 2) for x in (r, r - t * se, r + t * se))

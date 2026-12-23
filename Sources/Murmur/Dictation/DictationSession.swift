@@ -445,7 +445,8 @@ final class DictationSession {
     /// changed nothing (2026-12-24).
     private static let previewVoteLimit = 8.0
     /// See `InputPipe.closeWithSilence`. On the tuning recordings cut right at the end of speech
-    /// (2026-12-24), 0.1 s saved 4 of 87 closing words; more saved no more.
+    /// (2026-12-24), 0.1 s saved 4 of 87 closing words, all in 3 of 29 recordings; cut 50 or 100 ms later
+    /// it also lost 2 words of one. Thin evidence, but it costs no time.
     private static let closingSilence = 0.1
 
     /// `.voted`: finishes the recognizers side by side and lets them vote. The primary one is waited
@@ -472,8 +473,10 @@ final class DictationSession {
             await previewCollector?.value
             return self.guesses
         }
-        heard = try await finishAnalyzers().text
-        let deadline = ContinuousClock.now + Self.opinionLimit
+        var failure: (any Error)?
+        do { heard = try await finishAnalyzers().text } catch { failure = error }
+        // The others are all there is if the primary one failed, so they get as long as it would have.
+        let deadline = ContinuousClock.now + (failure == nil ? Self.opinionLimit : Self.finalizeLimit)
         func votes(_ work: Task<LiveTranscript, any Error>, _ analyzer: SpeechAnalyzer?, _ name: String) async -> [PassVote.Word] {
             if let heard = try? await Self.value(of: work, within: max(deadline - .now, .zero)) { return heard.votes }
             Self.log.error("\(name, privacy: .public) opinion missing; voting without it")
@@ -482,7 +485,11 @@ final class DictationSession {
             return []
         }
         timings.opinionsMissing = 0
-        let passes = await [lead.votes, votes(second, slowed, "second"), votes(third, preview, "third")]
+        let passes = await [failure == nil ? lead.votes : [], votes(second, slowed, "second"), votes(third, preview, "third")]
+        if let failure {
+            guard passes.contains(where: { !$0.isEmpty }) else { throw failure }
+            Self.log.error("primary recognizer failed (\(failure, privacy: .public)); using the other opinions")
+        }
         let started = ContinuousClock.now
         let voted = PassVote.combine(passes, weights: [1, 0.9, 0.6], model: wordModel, typed: vocabulary.canonicalize)
         let text = vocabulary.canonicalize(voted)

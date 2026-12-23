@@ -15,7 +15,7 @@ W = [1, .9, .6]
 
 def pick(passes, model, weight=0.1):
     slots = network(passes)
-    votes = [slot_votes(s, W) for s in slots]
+    votes = [slot_votes(s, W, nothing=.3) for s in slots]
     top, cands = candidates(slots, votes)
     text = lambda swap: render(slots, [swap.get(n, k) for n, k in enumerate(top)])
     base = sentence_logp(model, text({}))[0]
@@ -45,7 +45,7 @@ if __name__ == "__main__":
             passes.append(heard or [["it", .5]])
         rows = [[(w, w.strip(" \t.,!?;:\"“”()").lower() or w, c) for w, c in p] for p in passes]
         cases.append({"passes": [[w for w, _ in p] for p in passes], "confidence": [[c for _, c in p] for p in passes],
-                      "voted": vote(rows, W), "withModel": pick(rows, model)})
+                      "voted": vote(rows, W, nothing=.3), "withModel": pick(rows, model)})
     with open(os.path.join(REPO, "Tests/MurmurCoreTests/VoteCases.json"), "w") as f:
         json.dump({"learned": learned, "cases": cases}, f, separators=(",", ":"))
     print(len(cases), "cases,", sum(c["voted"] != c["withModel"] for c in cases), "changed by the word model")
