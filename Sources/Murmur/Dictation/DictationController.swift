@@ -211,6 +211,22 @@ final class DictationController {
         }
     }
 
+    /// How the user writes, from their own dictation history; it only breaks ties in `.voted`.
+    private var wordModel: WordModel?
+    private var wordModelBuilt: ContinuousClock.Instant?
+
+    /// Rebuilds the word model in the background, at most twice a day. The dictation being started
+    /// uses the one already there.
+    func refreshWordModel() {
+        guard TranscriptionEngine.Kind.current == .voted, wordModelBuilt.map({ .now - $0 > .seconds(12 * 3600) }) ?? true else { return }
+        wordModelBuilt = .now
+        Task {
+            wordModel = await Task.detached(priority: .utility) {
+                WordModel(texts: HistoryFile().load().filter { $0.outcome == .inserted }.map(\.text))
+            }.value
+        }
+    }
+
     private func startSession() {
         pressedAt = .now
         state = .starting
@@ -218,7 +234,8 @@ final class DictationController {
         meter.reset()
         pill.listening()
 
-        let session = DictationSession(pressedAt: pressedAt, recognizer: recognizer, meter: meter, testAudio: testAudio)
+        refreshWordModel()
+        let session = DictationSession(pressedAt: pressedAt, recognizer: recognizer, wordModel: wordModel, meter: meter, testAudio: testAudio)
         self.session = session
         evidence = TextInserter.Evidence()
         let typer = insertsText && (typesLive ?? LiveTyper.isEnabled)

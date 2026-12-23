@@ -188,14 +188,18 @@ public struct Vocabulary: Sendable {
 
     // MARK: Canonicalization
 
-    /// Formats paths and slash commands, then rewrites recognized phrases to their
-    /// vocabulary spelling (longest match wins). Real-word mishearings are applied only
+    /// Formats paths and slash commands, rewrites recognized phrases to their vocabulary
+    /// spelling (longest match wins), then spells out "1st" to "10th". Real-word mishearings are applied only
     /// with a matching local cue unless explicitly unconditional.
     public func canonicalize(_ text: String) -> String {
         canonicalize(text, sentenceStart: true)
     }
 
     func canonicalize(_ text: String, sentenceStart: Bool) -> String {
+        Ordinals.spelledOut(fixTerms(text, sentenceStart: sentenceStart), sentenceStart: sentenceStart)
+    }
+
+    private func fixTerms(_ text: String, sentenceStart: Bool) -> String {
         let first = rewrite(Self.tokenize(SpokenSyntax.apply(text)), markers: nil, sentenceStart: sentenceStart)
         let tokens = Self.tokenize(first)
         let second = rewrite(tokens, markers: markerIndices(in: tokens, sentenceStart: sentenceStart), sentenceStart: sentenceStart)

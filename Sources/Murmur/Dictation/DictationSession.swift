@@ -24,6 +24,8 @@ final class DictationSession {
         var hinglishTail: Double?
         var englishFinalize: Duration?
         var hinglishFinalize: Duration?
+        /// `.voted`: choosing between the recognizers, vocabulary fixes included.
+        var vote: Duration?
     }
 
     private(set) var timings = Timings()
@@ -38,6 +40,9 @@ final class DictationSession {
     private var previewAnalyzer: SpeechAnalyzer?
     /// `.mixed` only: the Hinglish recognizer, hearing the same audio as `analyzer`.
     private var hinglishAnalyzer: SpeechAnalyzer?
+    /// `.voted` only: the same model as `analyzer`, hearing the audio slowed down.
+    private var opinionAnalyzer: SpeechAnalyzer?
+    private var opinionCollector: Task<LiveTranscript, any Error>?
     private var source: (any AudioSource)?
     private var collector: Task<Recognition, any Error>?
     private var previewCollector: Task<Void, Never>?
@@ -47,6 +52,9 @@ final class DictationSession {
     /// The preview recognizer's latest guesses. The caption shows them only for audio after
     /// `confirmed.through`.
     private var guesses = LiveTranscript()
+    /// `.voted` only: what the primary recognizer heard, with each word's confidence.
+    private var lead = LiveTranscript()
+    private let wordModel: WordModel?
     /// Without a preview: the primary recognizer's own guess after `confirmed`.
     private var ownGuess: String?
     private var caption: LiveCaption
@@ -61,7 +69,7 @@ final class DictationSession {
 
     init(pressedAt: ContinuousClock.Instant, engine: TranscriptionEngine.Kind = .current,
          vocabulary: Vocabulary = .load(), translatesHindi: Bool = UserDefaults.standard.bool(forKey: HindiTranslation.key),
-         recognizer: PersistentRecognizer? = nil, meter: LevelMeter? = nil, testAudio: URL? = nil) {
+         recognizer: PersistentRecognizer? = nil, wordModel: WordModel? = nil, meter: LevelMeter? = nil, testAudio: URL? = nil) {
         self.pressedAt = pressedAt
         self.engineKind = engine
         self.module = TranscriptionEngine.makeModule(engine)
@@ -69,6 +77,7 @@ final class DictationSession {
         self.translatesHindi = translatesHindi
         self.caption = LiveCaption(vocabulary: vocabulary)
         self.recognizer = recognizer
+        self.wordModel = wordModel
         self.meter = meter
         self.testAudio = testAudio
     }
@@ -170,7 +179,8 @@ final class DictationSession {
     /// captions. Preparing both overlaps with microphone warmup.
     private func startSpeechSession() async throws {
         let preview: DictationTranscriber?
-        if !TranscriptionEngine.usesFastResults, onLiveText != nil {
+        // `.voted` needs the preview's opinion even when nothing shows it.
+        if !TranscriptionEngine.usesFastResults, onLiveText != nil || engineKind == .voted {
             let candidate = TranscriptionEngine.makeLivePreviewModule()
             preview = await AssetInventory.status(forModules: [candidate]) == .installed ? candidate : nil
         } else {
@@ -186,11 +196,14 @@ final class DictationSession {
         let captureStart = ContinuousClock.now
         async let captured = startCapture(for: module)
         async let prepared = prepareSpeechAnalyzers(module: module, preview: preview, hinglish: hinglish)
+        let opinion = engineKind == .voted ? TranscriptionEngine.makeSecondOpinionModule() : nil
+        async let preparedOpinion = prepareOpinion(opinion)
 
         let source: any AudioSource
         do {
             source = try await captured
         } catch {
+            await preparedOpinion?.cancelAndFinishNow()
             if let (main, live, second, _) = try? await prepared {
                 await main.cancelAndFinishNow()
                 await live?.cancelAndFinishNow()
@@ -201,7 +214,9 @@ final class DictationSession {
         self.source = source
         timings.captureStart = ContinuousClock.now - captureStart
         timings.source = source.name
+        source.pipe.closeWithSilence(Self.closingSilence)
 
+        opinionAnalyzer = await preparedOpinion
         let (analyzer, previewAnalyzer, hinglishAnalyzer, prepareDuration) = try await prepared
         self.analyzer = analyzer
         self.previewAnalyzer = previewAnalyzer
@@ -224,9 +239,26 @@ final class DictationSession {
                 var transcript = LiveTranscript()
                 for try await segment in TranscriptionEngine.results(of: module) {
                     transcript.add(segment)
+                    self?.lead = transcript
                     self?.publish(primary: transcript, showingItsGuess: primaryGuesses)
                 }
                 return Recognition(transcript.text)
+            }
+        }
+        if let opinion, let opinionAnalyzer {
+            opinionCollector = Task {
+                var transcript = LiveTranscript()
+                for try await segment in TranscriptionEngine.results(of: opinion) { transcript.add(segment) }
+                return transcript
+            }
+            do {
+                try await opinionAnalyzer.start(inputSequence: SlowedAudio.stream(of: source.pipe.makeMirrorStream()))
+            } catch {
+                Self.log.error("second opinion didn't start (\(error, privacy: .public)); going without it")
+                opinionCollector?.cancel()
+                opinionCollector = nil
+                self.opinionAnalyzer = nil
+                await Self.cancelAnalyzers([opinionAnalyzer])
             }
         }
         if let preview, let previewAnalyzer {
@@ -254,6 +286,19 @@ final class DictationSession {
         }
         // Every mirror is made and nothing replays this audio: stop holding it in memory.
         source.pipe.stopRetainingInputs()
+    }
+
+    /// Nil if it can't be prepared: a dictation never fails for want of a second opinion.
+    private func prepareOpinion(_ module: SpeechTranscriber?) async -> SpeechAnalyzer? {
+        guard let module else { return nil }
+        let analyzer = TranscriptionEngine.makeWordAnalyzer(for: module)
+        do {
+            try await analyzer.prepareToAnalyze(in: await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module]))
+            return analyzer
+        } catch {
+            await Self.cancelAnalyzers([analyzer])
+            return nil
+        }
     }
 
     private func prepareSpeechAnalyzers(
@@ -327,6 +372,13 @@ final class DictationSession {
         let show = onLiveText
         onLiveText = nil
         await source?.stop()
+        if engineKind == .voted {
+            let text = try await finishVoting()
+            timings.releaseToText = ContinuousClock.now - released
+            recordStats()
+            show?(text, "")
+            return text
+        }
         // Live preview is done once the key is released; cancel it off the critical path
         // so release-to-text waits only on the primary recognizer.
         let preview = previewAnalyzer
@@ -365,6 +417,46 @@ final class DictationSession {
         recordStats()
         // The caption ends on exactly what gets typed.
         show?(text, "")
+        return text
+    }
+
+    /// How long the other opinions may take once the primary recognizer has finished.
+    private static let opinionLimit: Duration = .milliseconds(400)
+    /// See `InputPipe.closeWithSilence`. On the tuning recordings cut right at the end of speech
+    /// (2026-12-24), 0.1 s saved 4 of 87 closing words; more saved no more.
+    private static let closingSilence = 0.1
+
+    /// `.voted`: finishes all three recognizers side by side and lets them vote. The primary one is
+    /// waited for as usual; a late or failed second opinion is left out.
+    private func finishVoting() async throws -> String {
+        let (slowed, preview) = (opinionAnalyzer, previewAnalyzer)
+        let (slowedCollector, previewCollector) = (opinionCollector, previewCollector)
+        opinionAnalyzer = nil
+        previewAnalyzer = nil
+        opinionCollector = nil
+        self.previewCollector = nil
+        let second = Task {
+            try await slowed?.finalizeAndFinishThroughEndOfInput()
+            return try await slowedCollector?.value ?? LiveTranscript()
+        }
+        let third = Task {
+            try await preview?.finalizeAndFinishThroughEndOfInput()
+            await previewCollector?.value
+            return self.guesses
+        }
+        heard = try await finishAnalyzers().text
+        let deadline = ContinuousClock.now + Self.opinionLimit
+        func votes(_ work: Task<LiveTranscript, any Error>, _ analyzer: SpeechAnalyzer?, _ name: String) async -> [PassVote.Word] {
+            if let heard = try? await Self.value(of: work, within: max(deadline - .now, .zero)) { return heard.votes }
+            Self.log.error("\(name, privacy: .public) opinion missing; voting without it")
+            if let analyzer { Task { await analyzer.cancelAndFinishNow() } }
+            return []
+        }
+        let passes = await [lead.votes, votes(second, slowed, "second"), votes(third, preview, "third")]
+        let started = ContinuousClock.now
+        let voted = PassVote.combine(passes, weights: [1, 0.9, 0.6], model: wordModel, typed: vocabulary.canonicalize)
+        let text = vocabulary.canonicalize(voted)
+        timings.vote = ContinuousClock.now - started
         return text
     }
 
@@ -464,7 +556,10 @@ final class DictationSession {
         previewCollector = nil
         collector?.cancel()
         collector = nil
-        let analyzers = [previewAnalyzer, analyzer, hinglishAnalyzer].compactMap { $0 }
+        opinionCollector?.cancel()
+        opinionCollector = nil
+        let analyzers = [previewAnalyzer, analyzer, hinglishAnalyzer, opinionAnalyzer].compactMap { $0 }
+        opinionAnalyzer = nil
         previewAnalyzer = nil
         analyzer = nil
         hinglishAnalyzer = nil

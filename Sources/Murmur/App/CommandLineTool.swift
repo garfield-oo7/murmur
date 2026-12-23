@@ -30,7 +30,7 @@ enum CommandLineTool {
             run { try await SMAppService.mainApp.unregister() }
         case "--help", "-h":
             print("""
-                usage: Murmur [--transcribe [--engine dictation|transcription|hinglish] [--translate] [--realtime [--captions]]
+                usage: Murmur [--transcribe [--engine dictation|transcription|voted|hinglish] [--word-model TEXT] [--translate] [--realtime [--captions]]
                                             [--user-vocabulary FILE] [--json] AUDIO... |
                                --canonicalize [--user-vocabulary FILE] | --status | --unregister-login-item]
                   --transcribe AUDIO...      print what Murmur would type for each audio file (the raw
@@ -66,6 +66,8 @@ enum CommandLineTool {
         var translate = false
         var json = false
         var realtime = false
+        /// `.voted`: how the user writes. Without one, only the recognizers vote.
+        var wordModel: WordModel?
         var captions = false
         var files: [String] = []
     }
@@ -80,12 +82,18 @@ enum CommandLineTool {
                 case "dictation": options.engine = .dictation
                 case "transcription": options.engine = .speech
                 case "hinglish": options.engine = .mixed
-                default: usageError("--engine needs dictation, transcription or hinglish")
+                case "voted": options.engine = .voted
+                default: usageError("--engine needs dictation, transcription, voted or hinglish")
                 }
             case "--translate":
                 options.translate = true
             case "--json":
                 options.json = true
+            case "--word-model":
+                guard let path = rest.popFirst(), let text = try? String(contentsOfFile: path, encoding: .utf8) else {
+                    usageError("--word-model needs a text file")
+                }
+                options.wordModel = WordModel(texts: [text])
             case "--realtime":
                 options.realtime = true
             case "--captions":
@@ -153,9 +161,10 @@ enum CommandLineTool {
         let vocabulary = Vocabulary.load(userFile: options.userVocabulary)
         let kind = options.engine ?? (options.translate ? .mixed : TranscriptionEngine.Kind.current)
         if options.translate && kind != .mixed { usageError("--translate requires --engine hinglish") }
-        if options.realtime { await reserveInstalledModels(kind) }
+        let live = options.realtime || kind == .voted
+        if live { await reserveInstalledModels(kind) }
         for file in options.files {
-            if kind != .dictation, options.realtime {
+            if kind != .dictation, live {
                 try await transcribeLive(file, kind: kind, vocabulary: vocabulary, options: options)
                 continue
             }
@@ -226,7 +235,7 @@ enum CommandLineTool {
                                        options: Options) async throws {
         var captions: [(String, String)] = []
         let session = DictationSession(pressedAt: .now, engine: kind, vocabulary: vocabulary,
-                                       translatesHindi: options.translate, testAudio: URL(filePath: file))
+                                       translatesHindi: options.translate, wordModel: options.wordModel, testAudio: URL(filePath: file))
         session.onLiveText = { captions.append(($0, $1)) }
         try await session.start()
         await session.testAudioEnded()
@@ -257,6 +266,7 @@ enum CommandLineTool {
                 if options.captions { object["captions"] = captions.all.map { [$0.0, $0.1] } }
             }
             if let timings {
+                object["voteMs"] = timings.vote.map { Int($0 / .milliseconds(1)) }
                 object["releaseMs"] = Int(timings.releaseToText / .milliseconds(1))
                 object["englishTailSec"] = timings.englishTail.map { ($0 * 100).rounded() / 100 } ?? -1
                 object["hinglishTailSec"] = timings.hinglishTail.map { ($0 * 100).rounded() / 100 } ?? -1

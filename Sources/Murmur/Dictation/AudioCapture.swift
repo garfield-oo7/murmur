@@ -29,6 +29,9 @@ nonisolated final class InputPipe: Sendable {
         var mirrors: [AsyncStream<AnalyzerInput>.Continuation] = []
         var finished = false
         var retainsInputs = true
+        /// Where the audio so far ends, and in what format.
+        var end: (time: CMTime?, format: AVAudioFormat)?
+        var closingSilence = 0.0
     }
 
     let stream: AsyncStream<AnalyzerInput>
@@ -64,6 +67,7 @@ nonisolated final class InputPipe: Sendable {
         let isFirst = state.withLock {
             $0.stats.buffers += 1
             $0.stats.seconds += input.bufferDuration.seconds
+            $0.end = (input.bufferStartTime.map { $0 + input.bufferDuration }, input.buffer.format)
             if $0.retainsInputs { $0.stats.inputs.append(input) }
             for mirror in $0.mirrors { mirror.yield(input) }
             guard $0.stats.firstAt == nil else { return false }
@@ -85,7 +89,29 @@ nonisolated final class InputPipe: Sendable {
     }
 
     func markUpstreamEnded() { state.withLock { $0.stats.upstreamEnded = true } }
+
+    /// Ends the audio with this many seconds of silence. The recognizer drops or garbles a last
+    /// word that the audio stops right after; silence costs no waiting. Only for an analyzer that
+    /// hears one dictation: on a shared one it could overlap the next press.
+    func closeWithSilence(_ seconds: Double) { state.withLock { $0.closingSilence = seconds } }
+
+    private func silence() -> AnalyzerInput? {
+        state.withLock {
+            guard !$0.finished, $0.closingSilence > 0, let (time, format) = $0.end,
+                  let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount($0.closingSilence * format.sampleRate))
+            else { return nil }
+            buffer.frameLength = buffer.frameCapacity
+            for channel in UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList) {
+                if let data = channel.mData { memset(data, 0, Int(channel.mDataByteSize)) }
+            }
+            let input = AnalyzerInput(buffer: buffer, bufferStartTime: time)
+            for mirror in $0.mirrors { mirror.yield(input) }
+            return input
+        }
+    }
+
     func finish() {
+        if let silence = silence() { continuation.yield(silence) }
         continuation.finish()
         let list = state.withLock {
             $0.finished = true
@@ -359,6 +385,41 @@ nonisolated final class HostClockConverter: Sendable {
     }
 }
 
+/// The same audio played slower (and lower), so one model gives a second, partly independent guess:
+/// on the tuning recordings (2026-12-24) 94% speed kept the accuracy and changed the mistakes.
+nonisolated enum SlowedAudio {
+    static let speed = 0.94
+
+    static func stream(of audio: AsyncStream<AnalyzerInput>) -> AsyncStream<AnalyzerInput> {
+        let (slowed, out) = AsyncStream.makeStream(of: AnalyzerInput.self, bufferingPolicy: .unbounded)
+        let box = Unchecked(value: audio)
+        Task.detached(priority: .userInitiated) {
+            defer { out.finish() }
+            var converter: HostClockConverter?
+            var relabelled: AVAudioFormat?
+            for await input in box.value {
+                let format = input.buffer.format
+                if converter == nil {
+                    // The same samples, said to be recorded at a lower rate, then brought back up.
+                    relabelled = AVAudioFormat(commonFormat: format.commonFormat, sampleRate: (format.sampleRate * speed).rounded(),
+                                               channels: format.channelCount, interleaved: format.isInterleaved)
+                    converter = relabelled.flatMap { HostClockConverter(from: $0, to: format) }
+                }
+                guard let converter, let relabelled,
+                      let copy = AVAudioPCMBuffer(pcmFormat: relabelled, frameCapacity: input.buffer.frameLength) else { return }
+                copy.frameLength = input.buffer.frameLength
+                let from = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input.buffer.audioBufferList))
+                for (source, target) in zip(from, UnsafeMutableAudioBufferListPointer(copy.mutableAudioBufferList)) {
+                    if let a = source.mData, let b = target.mData { memcpy(b, a, Int(min(source.mDataByteSize, target.mDataByteSize))) }
+                }
+                if let slow = converter.convert(copy, hostTime: 0) { out.yield(slow) }
+            }
+            if let tail = converter?.finish() { out.yield(tail) }
+        }
+        return slowed
+    }
+}
+
 // MARK: - Audio file (self-test only)
 
 /// Feeds a file in real time, for `--test-dictation N --test-audio PATH` runs where no
@@ -377,19 +438,28 @@ nonisolated final class FileSource: AudioSource, @unchecked Sendable {
     }
 
     func start() async throws {
-        let provider = try await AssetInputSequenceProvider.provider(from: AVURLAsset(url: url), compatibleWith: [module])
-        let box = Unchecked(value: provider)
+        let file = try AVAudioFile(forReading: url)
+        let from = file.processingFormat
+        // 100 ms buffers of our own, as from the mic. (Buffers from `AssetInputSequenceProvider`
+        // trap when their samples are read, which the slowed second opinion does.)
+        let step = AVAudioFrameCount(from.sampleRate / 10)
+        guard let to = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module]),
+              let converter = HostClockConverter(from: from, to: to) else { throw DictationError.noMicrophone }
+        let box = Unchecked(value: file)
         let pipe = self.pipe
         forward = Task.detached(priority: .userInitiated) {
             // A buffer is handed over once the audio it covers has "happened", like a mic.
             let t0 = ContinuousClock.now
             var fed = 0.0
             do {
-                for try await input in box.value.analyzerInputs {
-                    fed += input.bufferDuration.seconds
+                while box.value.framePosition < box.value.length {
+                    guard let buffer = AVAudioPCMBuffer(pcmFormat: box.value.processingFormat, frameCapacity: step) else { break }
+                    try box.value.read(into: buffer, frameCount: step)
+                    fed += Double(buffer.frameLength) / buffer.format.sampleRate
                     try await Task.sleep(until: t0 + .seconds(fed), clock: .continuous)
-                    pipe.yield(input)
+                    if let input = converter.convert(buffer, hostTime: 0) { pipe.yield(input) }
                 }
+                if let tail = converter.finish() { pipe.yield(tail) }
                 pipe.markUpstreamEnded()
             } catch {
                 log.error("file input error: \(error, privacy: .public)")
