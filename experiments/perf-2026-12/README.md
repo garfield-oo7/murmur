@@ -1,0 +1,15 @@
+# Accuracy and speed study, 24 December 2026
+
+How Murmur's errors and delay break down, what each fix is worth, and the code behind every number.
+Nothing here holds dictated text; the scripts read a private copy that `setup.sh` makes.
+
+    ./setup.sh               private copy, today's build, this branch's build
+    python3 reproduce.py     the baseline and every recommended number (--fresh, --live, --timing)
+
+- `Probe/` runs Apple's recognizers on files and prints all they report. `Picker/` lets Apple's language
+  model choose between words. Neither opens a microphone or downloads anything.
+- `vote.py`, `rescore.py`, `lm.py`: the voting that `Sources/MurmurCore/PassVote.swift` ports.
+- `heldout.py`: the finalists, on every group of recordings and five audio shifts.
+- `app_eval.py`, `timing.py`: whole dictation sessions, for text and for delay.
+- `delay-logs/`, `real-errors/`, `t3-typing/`, `warm-start/`: one question each, with its own runner.
+- `memory.py --guard` keeps the study under a memory limit. `privacy_check.py` guards the public repo.

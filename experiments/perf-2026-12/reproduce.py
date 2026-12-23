@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""One command for the baseline and every number the report recommends from.
+
+  reproduce.py             reuse saved recognitions (a few minutes)
+  reproduce.py --fresh     recognize every recording again first (about half an hour)
+  reproduce.py --live      also run whole dictation sessions through both builds, at speaking speed
+  reproduce.py --timing    also take new timings; needs a quiet Mac
+
+Needs a private copy of the tuning folder and the two builds; setup.sh makes them. Prints each
+section, and saves everything to reproduce.txt in the work folder."""
+import subprocess
+import sys
+
+from common import HERE, RAW, WORK, os
+
+STEPS = [
+    ("Baseline and finalists on every group, five audio shifts", ["heldout.py", "--again"]),
+    ("guard.txt", ["guard_check.py"]),
+    ("Error types and likely misreadings", ["misreadings.py"]),
+    ("The live preview as third voter", ["preview_vote.py"]),
+    ("Word model from Murmur's own history", ["history_model.py"]),
+    ("Ordinals", ["ordinals.py"]),
+    ("Best any picker could do", ["ceiling.py"]),
+    ("Audio cut around the end of speech", ["tail_clips.py"]),
+    ("Instant silence at release", ["tail_pad.py"]),
+    ("Instant silence on clean endings", ["pad_harm.py"]),
+    ("Rejected: one pass's alternatives", ["alternatives.py"]),
+    ("Rejected: Apple's language model as picker", ["pick.py", "--shifts", "2"]),
+    ("Delay budget from the logs", ["delay-logs/budget.py"]),
+    ("Final edit sizes", ["delay-logs/edit_size.py"]),
+    ("Timings", ["timing.py", "--report"]),
+]
+
+if __name__ == "__main__":
+    if "--fresh" in sys.argv:
+        # Kept, not deleted: the old answers can be compared.
+        os.rename(RAW, RAW + "-before-" + str(int(os.path.getmtime(RAW))))
+    if "--timing" in sys.argv:
+        STEPS.insert(-1, ("New timings", ["timing.py"]))
+    if "--live" in sys.argv:
+        for engine in ("today", "voted"):
+            for length in ("--short", "--long"):
+                STEPS.insert(1, (f"Whole sessions, {engine}, {length[2:]}", ["app_eval.py", "live", "--engine", engine, length]))
+    failed = []
+    with open(os.path.join(WORK, "reproduce.txt"), "w") as saved:
+        for title, args in STEPS:
+            p = subprocess.run([sys.executable, *args], cwd=HERE, capture_output=True, text=True)
+            text = f"\n== {title}  ({' '.join(args)})\n{p.stdout}" + (p.stderr[-800:] if p.returncode else "")
+            if p.returncode: failed.append(title)
+            print(text, end="", flush=True)
+            saved.write(text)
+            saved.flush()
+    print("\nfailed: " + ", ".join(failed) if failed else "\nevery section ran")
+    sys.exit(bool(failed))
