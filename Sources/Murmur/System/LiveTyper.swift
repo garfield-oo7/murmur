@@ -253,15 +253,17 @@ final class LiveTyper {
     private static var replacesOnlyChangedWords: Bool {
         UserDefaults.standard.object(forKey: "replacesOnlyChangedWords") as? Bool ?? true
     }
-    /// How many dictations in a row each app took no selection from accessibility. After two, later
-    /// ones don't wait to find out; one can be a busy moment.
-    private static var selectionsRefused: [pid_t: Int] = [:]
+    /// Where replacing only the changed words was tested. Elsewhere it can go wrong unseen: Terminal
+    /// shows a selection but types at the prompt's caret.
+    private static func takesSelections(_ pid: pid_t) -> Bool {
+        NSRunningApplication(processIdentifier: pid)?.bundleIdentifier?.hasPrefix("com.t3tools.") == true
+    }
 
     /// Replaces only the words that changed, where the field allows it. `placed.typed` ends as what is
-    /// in the field: `target`, or, where it doesn't allow it, the live words, for `apply` to finish.
+    /// in the field: `target`, or, where nothing was touched, the live words, for `apply` to finish.
     /// Returns why it had to stop, nil otherwise.
     private func replaceChangedWords(with target: String) async -> String? {
-        guard Self.replacesOnlyChangedWords, !target.isEmpty, let placed, let pid = placed.pid, Self.selectionsRefused[pid, default: 0] < 2 else { return nil }
+        guard Self.replacesOnlyChangedWords, !target.isEmpty, let placed, let pid = placed.pid, Self.takesSelections(pid) else { return nil }
         // Adding words at the end needs no selection.
         guard LiveEdit.reconcileEdit(from: placed.typed, to: target).deleting > 0 else { return nil }
         let (field, typed, anchor) = (placed.field, placed.typed, placed.anchor)
@@ -273,17 +275,13 @@ final class LiveTyper {
         let outcome = await PieceEditor.edit(Box(typer: self), typed: match.text, at: match.anchor, to: target)
         switch outcome {
         case .done:
-            Self.selectionsRefused[pid] = nil
             self.placed?.typed = target
             self.placed?.anchor = match.anchor
             Self.log.notice("replaced only the changed words in \(ms(ContinuousClock.now - started), privacy: .public)")
             return nil
-        case .unsupported(let text):
-            Self.selectionsRefused[pid, default: 0] += 1
-            self.placed?.typed = text
-            return nil
-        case .notHere(let text):
-            self.placed?.typed = text
+        case .untouched:
+            self.placed?.typed = match.text
+            self.placed?.anchor = match.anchor
             return nil
         case .stopped(let reason, let text):
             self.placed?.typed = text

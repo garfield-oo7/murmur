@@ -340,7 +340,7 @@ final class DictationController {
                     }
                     await self.logLanded(text, pid: app?.processIdentifier)
                 case .leftAsIs(let reason):
-                    let message = "The field changed while you spoke (\(reason)), so Murmur left the words as they were. The text is in Murmur's menu."
+                    let message = "The field changed while you spoke (\(reason)), so Murmur stopped correcting the words. The full text is in Murmur's menu."
                     if !text.isEmpty {
                         record(text, .notInserted, message)
                     }

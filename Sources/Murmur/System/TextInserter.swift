@@ -405,15 +405,22 @@ enum TextInserter {
         return range.location..<range.location + range.length
     }
 
-    /// Asks for a selection; false when the field refuses or doesn't answer.
+    /// Asks for a selection; false only when the field surely won't carry it out. One that doesn't
+    /// answer in time may still do so later.
     nonisolated static func select(_ range: Range<Int>, in field: Field) -> Bool {
+        guard range.lowerBound >= 0 else { return false }
         AXUIElementSetMessagingTimeout(field.element, axTimeout)
         var wanted = CFRange(location: range.lowerBound, length: range.count)
         guard let value = AXValueCreate(.cfRange, &wanted) else { return false }
-        return AXUIElementSetAttributeValue(field.element, kAXSelectedTextRangeAttribute as CFString, value) == .success
+        switch AXUIElementSetAttributeValue(field.element, kAXSelectedTextRangeAttribute as CFString, value) {
+        case .attributeUnsupported, .notImplemented, .illegalArgument, .invalidUIElement, .apiDisabled: return false
+        default: return true
+        }
     }
 
+    /// The text in a range. A negative location crashes the whole app in Electron 44, so none is sent.
     nonisolated static func text(in range: Range<Int>, of field: Field) -> String? {
+        guard range.lowerBound >= 0 else { return nil }
         AXUIElementSetMessagingTimeout(field.element, axTimeout)
         var wanted = CFRange(location: range.lowerBound, length: range.count)
         guard let argument = AXValueCreate(.cfRange, &wanted) else { return nil }

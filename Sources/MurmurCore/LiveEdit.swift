@@ -75,7 +75,7 @@ public enum LiveEdit {
     /// `text` as key events: up to `limit` UTF-16 units each (some apps truncate longer ones), never
     /// splitting a character, and never two in a row that start with a space. With "Add full stop
     /// with double-space" on, macOS looks only at the first character of each event: two such events
-    /// within about 0.2 s are a double space to it, so it swallows the second whole and writes ". "
+    /// within about 0.4 s are a double space to it, so it swallows the second whole and writes ". "
     /// over the letter before. An edit often starts with a space, so one never ends on such an event.
     public static func chunks(of text: String, limit: Int = 20) -> [String] {
         var chunks: [[Character]] = [], chunk: [Character] = [], units = 0
@@ -150,6 +150,8 @@ public enum LiveEdit {
                 if let left = field[..<from].lastIndex(where: { !$0.isWhitespace }) { first -= from - left; from = left }
                 else if let right = field[upTo...].firstIndex(where: { !$0.isWhitespace }) { end += right + 1 - upTo; upTo = right + 1 }
             }
+            // Pieces are typed milliseconds apart, and two events that start with a space make a full stop.
+            while first < end, first > 0, from > 0, wanted[first].isWhitespace { from -= 1; first -= 1 }
             return Piece(offset: String(field[..<from]).utf16.count, deleted: String(field[from..<upTo]), typing: String(wanted[first..<end]))
         }.filter { !$0.deleted.isEmpty || !$0.typing.isEmpty }
     }

@@ -15,6 +15,8 @@ import Testing
     var refusalAfter: Int?
     /// Freezes the whole process once, on this read, as a busy Mac does.
     var stallsOnRead: Int?, allReads = 0
+    /// A busy page: accepts selections, and carries them out only from this read on.
+    var selectsFromRead = 0, waiting: [Range<Int>] = []
     var typed = 0, events: [String] = []
 
     init(_ text: String, caret: Int? = nil, lag: Int = 0) {
@@ -29,6 +31,7 @@ import Testing
         reads += 1
         allReads += 1
         if allReads == stallsOnRead { usleep(600_000) }
+        if allReads >= selectsFromRead { for r in waiting { selected = r }; waiting = [] }
         guard !pending.isEmpty, reads > lag else { return }
         reads = 0
         let new = Array(pending.removeFirst().utf16)
@@ -38,7 +41,8 @@ import Testing
     func select(_ range: Range<Int>) async -> Bool {
         if refusesSelection { return false }
         if dropsNextSelections > 0 { dropsNextSelections -= 1; return true }
-        if !ignoresSelection, range.upperBound <= units.count { selected = range }
+        if ignoresSelection || range.upperBound > units.count { return true }
+        if allReads < selectsFromRead { waiting.append(range) } else { selected = range }
         return true
     }
     func selection() async -> Range<Int>? { tick(); return selected }
@@ -56,12 +60,10 @@ import Testing
 
     @Test(arguments: [0, 1, 3, 10])
     func editsOnlyWhatChangedHoweverLateKeysLand(lag: Int) async {
-        let box = FakeBox("Hello 👋 there. " + live + " and what follows", caret: ("Hello 👋 there. " + live).utf16.count, lag: lag)
-        let outcome = await PieceEditor.edit(box, typed: live, at: "Hello 👋 there. ".utf16.count, to: final)
-        #expect(outcome == .done)
-        #expect(box.text == "Hello 👋 there. " + final + " and what follows")
-        let end = ("Hello 👋 there. " + final).utf16.count
-        #expect(box.selected == end..<end)
+        let box = FakeBox("Hello 👋 there. " + live, lag: lag)
+        #expect(await PieceEditor.edit(box, typed: live, at: "Hello 👋 there. ".utf16.count, to: final) == .done)
+        #expect(box.text == "Hello 👋 there. " + final)
+        #expect(box.selected == box.units.count..<box.units.count)
         #expect(box.events.joined().count < 20)
     }
 
@@ -74,24 +76,55 @@ import Testing
         #expect(box.text == final)
     }
 
-    @Test func aBoxThatRefusesSelectionsIsLeftUntouched() async {
-        for refuses in [true, false] {
-            let box = FakeBox(live)
-            box.refusesSelection = refuses
-            box.ignoresSelection = !refuses
-            let outcome = await PieceEditor.edit(box, typed: live, at: 0, to: "Check the merge queue again", patience: .milliseconds(5))
+    /// The caller may delete back only after `.untouched`, so it must mean nothing is on its way.
+    @Test func onlyARefusalLetsTheCallerDeleteBack() async {
+        let refuses = FakeBox(live)
+        refuses.refusesSelection = true
+        #expect(await PieceEditor.edit(refuses, typed: live, at: 0, to: final) == .untouched)
+
+        let ignores = FakeBox(live)
+        ignores.ignoresSelection = true
+        guard case .stopped(_, let text) = await PieceEditor.edit(ignores, typed: live, at: 0, to: final, patience: .milliseconds(100)) else { return #expect(Bool(false)) }
+        #expect(text == live)
+        for box in [refuses, ignores] {
             #expect(box.text == live)
             #expect(box.events.isEmpty)
-            #expect(outcome == .unsupported(text: live))
         }
     }
 
-    /// T3 leaves the break out of its accessibility text altogether.
-    @Test(arguments: ["\nNext paragraph", "Next paragraph"])
-    func anotherParagraphAfterTheCaretFallsBack(after: String) async {
-        let box = FakeBox(live + after, caret: live.utf16.count)
-        #expect(await PieceEditor.edit(box, typed: live, at: 0, to: final) == .notHere(text: live))
+    @Test func aBusyPageThatSelectsLateStillGetsTheEdit() async {
+        let box = FakeBox("My own words. " + live)
+        box.selectsFromRead = 300
+        #expect(await PieceEditor.edit(box, typed: live, at: 14, to: final) == .done)
+        #expect(box.text == "My own words. " + final)
+    }
+
+    @Test func aPageBusyForTooLongGetsNoKeysAndItsCaretBack() async {
+        let box = FakeBox("My own words. " + live)
+        box.selectsFromRead = 10_000
+        guard case .stopped = await PieceEditor.edit(box, typed: live, at: 14, to: final, patience: .milliseconds(200)) else { return #expect(Bool(false)) }
         #expect(box.events.isEmpty)
+        #expect(box.waiting.last == box.units.count..<box.units.count)
+    }
+
+    /// T3's accessibility text has nothing between paragraphs, so any text after the caret may be the next one.
+    @Test(arguments: ["\nNext paragraph", "Next paragraph", " next paragraph", "\n"])
+    func anythingAfterTheCaretLeavesTheBoxUntouched(after: String) async {
+        let box = FakeBox(live + after, caret: live.utf16.count)
+        #expect(await PieceEditor.edit(box, typed: live, at: 0, to: final) == .untouched)
+        #expect(box.events.isEmpty)
+        #expect(box.selected == live.utf16.count..<live.utf16.count)
+    }
+
+    @Test func noPieceStartsWithASpace() {
+        for (from, to) in [("a follow-up on the long-term plan", "a follow up on the long term plan"),
+                           ("Ask ElevenLabs about the voices we need", "Ask Eleven Labs about the new voices we need"), (live, final)] {
+            let pieces = LiveEdit.pieces(from: from, to: to)
+            #expect(pieces.allSatisfy { $0.typing.first?.isWhitespace == false })
+            var text = Array(from.utf16)
+            for p in pieces { text.replaceSubrange(p.offset..<p.offset + p.deleted.utf16.count, with: Array(p.typing.utf16)) }
+            #expect(String(decoding: text, as: UTF16.self) == to)
+        }
     }
 
     @Test func aDroppedSelectionIsAskedForAgain() async {

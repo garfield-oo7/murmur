@@ -58,6 +58,8 @@ function pieces(from, to) {
       let right = b; while (right < f.length && space(f[right])) right++;
       if (left >= 0) { c -= a - left; a = left; } else if (right < f.length) { d += right + 1 - b; b = right + 1; }
     }
+    // Pieces are typed milliseconds apart, and two events that start with a space make a full stop.
+    while (c < d && c > 0 && a > 0 && space(w[c])) { a--; c--; }
     return { offset: f.slice(0, a).join("").length, deleted: f.slice(a, b).join(""), typing: w.slice(c, d).join("") };
   }).filter((p) => p.deleted || p.typing);
 }

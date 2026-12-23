@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Key release to recognized text, today against the prototypes: whole dictation sessions fed at
 speaking speed, one at a time, engines taking turns, order reversed every round. Before each run it
-waits (up to --patience s) until the Mac is quiet, and saves how busy it was. The first run of an
+waits until the Mac is quiet, and leaves the run out if that takes longer than --patience s. Only
+runs with a quiet Mac both before and after count. The first run of an
 engine in each process pays nothing extra: every clip is its own process, as cold as a relaunch.
 
-  timing.py [--rounds 5] [--max-load 8] [--patience 60]      append rounds to timing.jsonl
+  timing.py [--rounds 5] [--max-load 8] [--patience 300]     append rounds to timing.jsonl
   timing.py --report [--max-load 8]                          summarize"""
 import statistics
 import sys
@@ -30,7 +31,7 @@ def quantile(xs, q):
 
 def report(limit):
     rows = [json.loads(l) for l in open(OUT)]
-    quiet = [r for r in rows if r["cores"] <= limit]
+    quiet = [r for r in rows if max(r["cores"], r["after"]) <= limit]
     print(f"{len(rows)} runs, {len(quiet)} on a quiet Mac (at most {limit} cores busy)")
     for kind, keep in (("short", lambda i: i[0] != "L"), ("long", lambda i: i[0] == "L")):
         today = {(r["round"], r["clip"]): r["releaseMs"] for r in quiet if r["engine"] == "today"}
@@ -56,8 +57,10 @@ if __name__ == "__main__":
         for clip in CLIPS:
             if clip not in group: continue
             for engine in (list(RUNS) if n % 2 == 0 else list(RUNS)[::-1]):
-                deadline = time.time() + option("--patience", 60)
+                deadline = time.time() + option("--patience", 300)
                 while (cores := busy()) > limit and time.time() < deadline: time.sleep(2)
+                if cores > limit:
+                    print("skipped, Mac busy:", n, clip, engine, flush=True); continue
                 name, env = RUNS[engine]
                 r = app("live", [group[clip]], lanes=1, engine=name, env=env)[clip]
                 with open(OUT, "a") as f:

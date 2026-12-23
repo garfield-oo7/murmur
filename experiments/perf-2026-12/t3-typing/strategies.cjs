@@ -72,7 +72,8 @@ function make(h) {
     }
     return null;
   };
-  return { count, pause, key, recheck, range, string, type, paste, select, caretAfter, lineBreakAfter };
+  const ask = (at, length) => { count.axWrites++; h.ax.pooled(() => h.ax.setSelectedRange(h.ax.focused(), at, length)); };
+  return { count, ask, pause, key, recheck, range, string, type, paste, select, caretAfter, lineBreakAfter };
 }
 
 const strategies = {
@@ -150,30 +151,45 @@ const strategies = {
       if (!(await m.select(start + typing.length + after.length, ""))) m.count.stopped = "caret not put back";
     }
   },
-  // PieceEditor.swift, step for step.
+  // LiveTyper.replaceChangedWords and PieceEditor.swift, step for step.
   "G accessibility selection of each changed run, typed": async (m, live, final) => {
     const caret = await m.caretAfter(live);
     if (caret === null) { m.count.stopped = "caret"; return; }
     const plan = pieces(live, final), anchor = caret - live.length;
     if (!plan.length) return;
-    if (m.lineBreakAfter(caret)) { m.count.fallback = true; return strategies["A today: a backspace per letter"](m, live, final); }
-    let text = live;
+    for (let i = 0; i < 2; i++) if (m.string(caret, 1) || !m.string(caret - 1, 1)) { m.count.fallback = true; return strategies["A today: a backspace per letter"](m, live, final); }
+    let text = live, left = 3000;
     m.count.pieces = plan.length;
+    const until = async (turn, holds) => {
+      turn = Math.min(turn, left);
+      for (;;) {
+        const began = performance.now();
+        if (holds()) return true;
+        if (turn <= 0) return false;
+        await wait(1);
+        const cost = Math.min(performance.now() - began, 500);
+        turn -= cost; left -= cost;
+      }
+    };
+    const select = async (at, expected) => {
+      const shows = () => { const r = m.range(); return !!r && r.location === at && r.length === expected.length && (!expected || m.string(at, expected.length) === expected); };
+      let turn = 40, asked = 0;
+      do {
+        m.ask(at, expected.length); asked++;
+        if (await until(turn, shows)) { if (asked === 1) return true; await wait(30); if (shows()) return true; }
+        turn *= 2;
+      } while (left > 0);
+      return false;
+    };
     for (const { offset, deleted, typing } of plan) {
       const start = anchor + offset, end = anchor + text.length;
-      if ((deleted || start !== end) && !(await m.select(start, deleted))) { m.count.stopped = "selection"; return; }
+      if ((deleted || start !== end) && !(await select(start, deleted))) { m.ask(end, 0); m.count.stopped = "selection"; return; }
       if (!m.recheck()) return;
       await m.type(typing, safeChunks);
       text = text.slice(0, offset) + typing + text.slice(offset + deleted.length);
-      const landed = performance.now();
-      for (;;) {
-        const now = m.range();
-        if (now && !now.length && now.location === start + typing.length && m.string(start, typing.length) === typing) break;
-        if (performance.now() - landed > 500) { m.count.stopped = "typed words didn't show"; return; }
-        await wait(1);
-      }
+      if (!(await until(60000, () => { const r = m.range(); return !!r && !r.length && r.location === start + typing.length && m.string(start, typing.length) === typing; }))) { m.count.stopped = "typed words didn't show"; return; }
     }
-    if (plan[0] && m.range()?.location !== anchor + text.length && !(await m.select(anchor + text.length, ""))) m.count.stopped = "caret not put back";
+    if (m.range()?.location !== anchor + text.length && !(await select(anchor + text.length, ""))) m.count.stopped = "caret not put back";
   },
   "F accessibility selection of everything, one paste": async (m, live, final) => {
     const caret = await m.caretAfter(live);
