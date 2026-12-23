@@ -42,11 +42,14 @@ final class DictationController {
     @ObservationIgnored let recognizer = PersistentRecognizer()
     /// The next dictation's recognizers, made while idle.
     @ObservationIgnored let spares = SpareRecognizers()
+    /// The next dictation's microphone, opened while idle but not started.
+    @ObservationIgnored let spareMicrophone = SpareMicrophone()
     @ObservationIgnored let pill: FlowPill
     let history = DictationHistory()
 
     init() {
         pill = FlowPill(meter: meter)
+        spareMicrophone.onInvalidated = { [weak self] in Task { await self?.prepareSpare() } }
     }
 
     private struct PendingPress {
@@ -238,7 +241,8 @@ final class DictationController {
         pill.listening()
 
         refreshWordModel()
-        let session = DictationSession(pressedAt: pressedAt, recognizer: recognizer, spares: spares, wordModel: wordModel,
+        let session = DictationSession(pressedAt: pressedAt, recognizer: recognizer, spares: spares, spareMicrophone: spareMicrophone,
+                                       wordModel: wordModel,
                                        meter: meter, testAudio: testAudio)
         self.session = session
         evidence = TextInserter.Evidence()
@@ -495,6 +499,12 @@ final class DictationController {
         guard state == .idle else { return }
         let vocabulary = Vocabulary.load()
         await spares.prepare(.init(vocabulary: vocabulary, live: wantsLiveText), vocabulary: vocabulary)
+        guard state == .idle, testAudio == nil, AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
+              let waiting = spares.waiting else { return spareMicrophone.release() }
+        // Not before the previous dictation's microphone is off.
+        await teardownTask?.value
+        await spareMicrophone.prepare(format: waiting.format, module: waiting.module, meter: meter)
+        relaunchIfMicrophoneStuck()
     }
 
     private func reset() {

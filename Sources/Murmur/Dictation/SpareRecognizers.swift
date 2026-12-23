@@ -125,6 +125,9 @@ final class SpareRecognizers {
         if gen == generation { building = nil }
     }
 
+    /// The waiting spare's audio format and module, for opening the microphone ahead.
+    var waiting: (format: AVAudioFormat?, module: any SpeechModule)? { spare.map { ($0.format, $0.main) } }
+
     /// Hands over the spare if it was built for exactly `key`. The caller finishes or cancels it.
     func take(_ key: Key) -> Spare? {
         guard let spare, spare.key == key else { return nil }

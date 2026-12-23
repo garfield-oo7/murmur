@@ -129,8 +129,10 @@ nonisolated protocol AudioSource: AnyObject, Sendable {
     var name: String { get }
     /// Starts producing audio into `pipe`.
     func start() async throws
-    /// Stops capture and ends `pipe.stream`.
+    /// Takes the audio up to now and ends `pipe.stream`. The hardware may still be stopping.
     func stop() async
+    /// Returns once the hardware has stopped.
+    func stopped() async
 }
 
 /// Prototype-style escape hatch: these AVFoundation/Speech objects aren't Sendable, but
@@ -141,7 +143,13 @@ private nonisolated let log = Logger(subsystem: "io.github.garfield-oo7.Murmur",
 
 // MARK: - AVAudioEngine (microphone)
 
-/// Records the microphone chosen in settings. Replaced CaptureInputSequenceProvider, whose
+/// Records the microphone chosen in settings. `open()` builds everything short of starting the
+/// hardware, so it can be done between dictations: the recording indicator, the power assertion
+/// and the audio only come with `start()`.
+///
+/// NOT YET RUN ON A REAL MICROPHONE: the sink node and opening ahead compile but are unproven.
+///
+/// Replaced CaptureInputSequenceProvider, whose
 /// capture session (with the level tap) kept ~3 MB of shared memory per dictation on macOS 27
 /// and took 75-161 ms to stop.
 nonisolated final class EngineSource: AudioSource, @unchecked Sendable {
@@ -153,11 +161,16 @@ nonisolated final class EngineSource: AudioSource, @unchecked Sendable {
     private let meter: LevelMeter?
     private let engine = AVAudioEngine()
     private let phase = Mutex(Phase.closed)
-    private let drain = TapDrain()
+    private let drain = CaptureDrain()
+    private let ring = SampleRing()
+    private let stopping = Mutex<Task<Void, Never>?>(nil)
 
     private enum Phase {
         case closed
         case opening(CheckedContinuation<Void, any Error>)
+        /// Built and prepared, hardware not started.
+        case opened(HostClockConverter)
+        case starting(CheckedContinuation<Void, any Error>, HostClockConverter)
         case running(HostClockConverter)
         /// Opening took longer than `openLimit`. Only the opening thread may still touch `engine`:
         /// it can hold the engine's lock for good.
@@ -172,9 +185,10 @@ nonisolated final class EngineSource: AudioSource, @unchecked Sendable {
     /// Murmur quits.
     static var hasStuckOpening: Bool { stuckOpenings.load(ordering: .relaxed) > 0 }
 
-    /// The tap hands audio over ~100 ms at a time, however small a buffer is asked for, so
-    /// stop() waits for the part up to the release, but no longer than this.
-    static let drainLimit: Duration = .milliseconds(120)
+    /// A sink node gets the audio every IO cycle (512 frames, ~11 ms) where a tap holds it back
+    /// for at least 100 ms ("Supported range is [100, 400] ms", AVAudioNode.h). stop() waits for
+    /// the part up to the release, but no longer than this.
+    static let drainLimit: Duration = .milliseconds(60)
 
     init(module: any SpeechModule, format: AVAudioFormat? = nil, meter: LevelMeter?, openLimit: Duration = .seconds(2)) {
         self.module = module
@@ -183,7 +197,11 @@ nonisolated final class EngineSource: AudioSource, @unchecked Sendable {
         self.openLimit = openLimit
     }
 
-    func start() async throws {
+    /// Whether `open()` has finished and `start()` only has to start the hardware.
+    var isOpen: Bool { phase.withLock { if case .opened = $0 { true } else { false } } }
+
+    /// Builds and prepares the engine without starting the hardware.
+    func open() async throws {
         guard let device = Microphone.resolve() else {
             throw DictationError.noMicrophone
         }
@@ -192,53 +210,86 @@ nonisolated final class EngineSource: AudioSource, @unchecked Sendable {
         if deviceID == nil { log.error("no Core Audio device for the mic; using the system default input") }
         let analyzerFormat: Unchecked<AVAudioFormat?> = if let format { Unchecked(value: format.value) }
             else { Unchecked(value: await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module])) }
-        try await withCheckedThrowingContinuation { waiter in
-            phase.withLock { $0 = .opening(waiter) }
-            // Its own thread, because an opening that never returns would keep one of the
-            // concurrency pool's few threads.
-            let thread = Thread { [self] in finishOpening(Result { try open(deviceID, analyzerFormat: analyzerFormat.value) }) }
-            thread.qualityOfService = .userInitiated
-            thread.start()
-            Task.detached { [weak self, openLimit] in
-                try? await Task.sleep(for: openLimit)
-                self?.abandonOpening()
-            }
+        try await guarded { waiter in
+            self.phase.withLock { $0 = .opening(waiter) }
+        } work: { [self] in
+            try build(deviceID, analyzerFormat: analyzerFormat.value)
         }
     }
 
-    private func finishOpening(_ result: Result<HostClockConverter, any Error>) {
+    func start() async throws {
+        if !isOpen { try await open() }
+        try await guarded { waiter in
+            self.phase.withLock { phase in
+                if case .opened(let converter) = phase { phase = .starting(waiter, converter) } else { waiter.resume(throwing: CancellationError()) }
+            }
+        } work: { [self] in
+            guard case .starting(_, let converter) = phase.withLock({ $0 }) else { throw CancellationError() }
+            forward(to: converter)
+            try engine.start()
+            return converter
+        }
+    }
+
+    /// Runs `work` on its own thread, because an opening that never returns would keep one of the
+    /// concurrency pool's few threads, and gives up on it after `openLimit`.
+    private func guarded(_ begin: (CheckedContinuation<Void, any Error>) -> Void,
+                         work: @escaping @Sendable () throws -> HostClockConverter) async throws {
+        let timer = Task.detached { [weak self, openLimit] in
+            guard (try? await Task.sleep(for: openLimit)) != nil else { return }
+            self?.abandon()
+        }
+        // An opening done ahead must not leave a timer that gives up on a later start.
+        defer { timer.cancel() }
+        try await withCheckedThrowingContinuation { waiter in
+            begin(waiter)
+            let thread = Thread { [self] in finish(Result { try work() }) }
+            thread.qualityOfService = .userInitiated
+            thread.start()
+        }
+    }
+
+    private func finish(_ result: Result<HostClockConverter, any Error>) {
         let waiter = phase.withLock { phase -> CheckedContinuation<Void, any Error>? in
-            guard case .opening(let waiter) = phase else { return nil }
-            phase = if case .success(let converter) = result { .running(converter) } else { .closed }
-            return waiter
+            switch (phase, result) {
+            case (.opening(let waiter), .success(let converter)): phase = .opened(converter); return waiter
+            case (.starting(let waiter, _), .success(let converter)): phase = .running(converter); return waiter
+            case (.opening(let waiter), .failure), (.starting(let waiter, _), .failure): phase = .closed; return waiter
+            default: return nil
+            }
         }
         if let waiter {
+            if case .failure = result { ring.close() }
             waiter.resume(with: result.map { _ in })
             return
         }
         // Too late: nobody will stop this engine.
-        if case .success = result { closeEngine() }
+        guard case .abandoned = phase.withLock({ $0 }) else { return }
+        closeEngine()
         Self.stuckOpenings.subtract(1, ordering: .relaxed)
         log.notice("abandoned mic opening returned")
     }
 
-    private func abandonOpening() {
+    private func abandon() {
         let waiter = phase.withLock { phase -> CheckedContinuation<Void, any Error>? in
-            guard case .opening(let waiter) = phase else { return nil }
-            phase = .abandoned
-            Self.stuckOpenings.add(1, ordering: .relaxed)
-            return waiter
+            switch phase {
+            case .opening(let waiter), .starting(let waiter, _):
+                phase = .abandoned
+                Self.stuckOpenings.add(1, ordering: .relaxed)
+                return waiter
+            default: return nil
+            }
         }
         waiter?.resume(throwing: DictationError.microphoneStuck)
     }
 
     private func closeEngine() {
-        engine.inputNode.removeTap(onBus: 0)
         engine.stop()
+        ring.close()
     }
 
-    /// Synchronous so the tap closure isn't actor-isolated: it runs on an audio thread.
-    private func open(_ deviceID: AudioDeviceID?, analyzerFormat: AVAudioFormat?) throws -> HostClockConverter {
+    /// Synchronous so the sink's block isn't actor-isolated: it runs on the audio IO thread.
+    private func build(_ deviceID: AudioDeviceID?, analyzerFormat: AVAudioFormat?) throws -> HostClockConverter {
         let node = engine.inputNode
         if var deviceID {
             let status = node.withAudioUnit { unit in
@@ -250,49 +301,84 @@ nonisolated final class EngineSource: AudioSource, @unchecked Sendable {
         }
         let format = node.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0,
-              let converter = HostClockConverter(from: format, to: analyzerFormat ?? format) else {
+              let mono = AVAudioFormat(standardFormatWithSampleRate: format.sampleRate, channels: 1),
+              let converter = HostClockConverter(from: mono, to: analyzerFormat ?? mono) else {
             throw DictationError.noMicrophone
         }
         if case .abandoned = phase.withLock({ $0 }) { throw DictationError.microphoneStuck }
-        let pipe = self.pipe
-        let meter = self.meter
-        let drain = self.drain
-        let rate = format.sampleRate
-        // Deprecated in macOS 27 in favour of installTapOnBus:…:error:block:, but that one is
-        // NS_REFINED_FOR_SWIFT and the SDK ships no Swift overlay for it yet.
-        node.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, when in
-            if let meter, let samples = buffer.floatChannelData {
-                meter.record(samples: samples[0], count: Int(buffer.frameLength))
-            }
-            let hostTime = when.isHostTimeValid ? when.hostTime : mach_absolute_time()
-            if let input = converter.convert(buffer, hostTime: hostTime) { pipe.yield(input) }
-            drain.delivered(through: hostTime + AVAudioTime.hostTime(forSeconds: Double(buffer.frameLength) / rate))
+        let ring = self.ring
+        let ticksPerFrame = Double(AVAudioTime.hostTime(forSeconds: 1)) / format.sampleRate
+        // Realtime thread: copy the first channel and leave.
+        let sink = AVAudioSinkNode { timestamp, frames, list in
+            guard let data = list.pointee.mBuffers.mData else { return noErr }
+            let host = timestamp.pointee.mFlags.contains(.hostTimeValid) ? timestamp.pointee.mHostTime : mach_absolute_time()
+            ring.write(data.assumingMemoryBound(to: Float.self), count: Int(frames), hostTime: host,
+                       endHostTime: host + UInt64(Double(frames) * ticksPerFrame))
+            return noErr
         }
+        engine.attach(sink)
+        // The input node's own format: a sink doesn't convert. Its buffers are deinterleaved.
+        engine.connect(node, to: sink, format: format)
         engine.prepare()
-        do {
-            try engine.start()
-        } catch {
-            node.removeTap(onBus: 0)
-            throw error
-        }
         return converter
     }
 
+    /// Converts what the sink leaves in the ring, on a thread of its own, until the ring closes.
+    private func forward(to converter: HostClockConverter) {
+        let (ring, pipe, meter, drain, rate) = (ring, pipe, meter, drain, engine.inputNode.outputFormat(forBus: 0).sampleRate)
+        guard let mono = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1) else { return }
+        let box = Unchecked(value: mono)
+        let thread = Thread {
+            // The meter's fall-off is tuned for ~100 ms steps.
+            let meterStep = Int(rate / 10)
+            var loudness: [Float] = []
+            while ring.read({ samples, count, through in
+                defer { drain.delivered(through: through) }
+                guard count > 0, let buffer = AVAudioPCMBuffer(pcmFormat: box.value, frameCapacity: AVAudioFrameCount(count)) else { return }
+                buffer.frameLength = AVAudioFrameCount(count)
+                buffer.floatChannelData![0].update(from: samples, count: count)
+                if let input = converter.convert(buffer, hostTime: ring.firstHostTime) { pipe.yield(input) }
+                if let meter {
+                    loudness.append(contentsOf: UnsafeBufferPointer(start: samples, count: count))
+                    if loudness.count >= meterStep {
+                        loudness.withUnsafeBufferPointer { meter.record(samples: $0.baseAddress!, count: $0.count) }
+                        loudness.removeAll(keepingCapacity: true)
+                    }
+                }
+            }) {}
+            if ring.droppedCount > 0 { log.error("dropped \(ring.droppedCount) samples: the converter fell behind") }
+        }
+        thread.qualityOfService = .userInteractive
+        thread.start()
+    }
+
     func stop() async {
-        if case .running(let converter) = phase.withLock({ $0 }) {
+        let (converter, wasOpened) = phase.withLock { phase -> (HostClockConverter?, Bool) in
+            switch phase {
+            case .running(let converter): return (converter, false)
+            case .opened: phase = .closed; return (nil, true)
+            default: return (nil, false)
+            }
+        }
+        if let converter {
             await drain.wait(through: mach_absolute_time(), atMost: Self.drainLimit)
-            closeEngine()
+            // Later audio is refused from here, so the recognizers needn't wait for the hardware,
+            // which takes ~16 ms to stop.
             if let tail = converter.finish() { pipe.yield(tail) }
         }
         pipe.finish()
+        if converter != nil || wasOpened {
+            stopping.withLock { $0 = $0 ?? Task.detached(priority: .userInitiated) { [self] in closeEngine() } }
+        }
     }
+
+    func stopped() async { await stopping.withLock { $0 }?.value }
 }
 
-/// Lets stop() wait for the tap to deliver the audio up to a moment: woken by the tap itself,
-/// not by polling.
-nonisolated final class TapDrain: Sendable {
+/// Lets stop() wait for the audio up to a moment to arrive: woken by its delivery, not by polling.
+nonisolated final class CaptureDrain: Sendable {
     private struct State {
-        /// Host time up to which the tap has delivered audio.
+        /// Host time up to which audio has been delivered.
         var through: UInt64 = 0
         var until: UInt64 = .max
         var waiter: CheckedContinuation<Void, Never>?
@@ -479,4 +565,6 @@ nonisolated final class FileSource: AudioSource, @unchecked Sendable {
         pipe.finish()
         forward?.cancel()
     }
+
+    func stopped() async {}
 }
