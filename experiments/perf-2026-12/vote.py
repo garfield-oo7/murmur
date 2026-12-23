@@ -54,11 +54,19 @@ def network(passes):
     return slots
 
 
-def slot_votes(slot, weights, nothing=0.5, flat=0.3, keep=0.0):
+def open_ended(slots, n):
+    """Which slots come after the last word pass `n` heard: an unfinished pass has no opinion there."""
+    last = max((i for i, slot in enumerate(slots) if n in slot), default=-1)
+    return [i > last for i in range(len(slots))]
+
+
+def slot_votes(slot, weights, nothing=0.5, flat=0.3, keep=0.0, silent=()):
     """{word key or None for "nothing said": votes}. A pass votes with weight × (flat + (1 - flat) ×
-    confidence), and for nothing with weight × `nothing`; the first pass's word gets `keep` extra."""
+    confidence), and for nothing with weight × `nothing`; the first pass's word gets `keep` extra;
+    passes in `silent` don't vote."""
     votes = {}
     for n, weight in enumerate(weights):
+        if n in silent: continue
         key, amount = (slot[n][1], flat + (1 - flat) * slot[n][2]) if n in slot else (None, nothing)
         votes[key] = votes.get(key, 0) + weight * amount
     first = slot[0][1] if 0 in slot else None

@@ -15,9 +15,11 @@ from common import HERE, RAW, WORK, os
 
 STEPS = [
     ("Baseline and finalists on every group, five audio shifts", ["heldout.py", "--again"]),
+    ("The engine as built (second look at held-out)", ["as_built.py"]),
     ("guard.txt", ["guard_check.py"]),
     ("Error types and likely misreadings", ["misreadings.py"]),
     ("The live preview as third voter", ["preview_vote.py"]),
+    ("The preview at release: finished, as it stands, left out", ["preview_guess.py"]),
     ("Word model from Murmur's own history", ["history_model.py"]),
     ("Ordinals", ["ordinals.py"]),
     ("Best any picker could do", ["ceiling.py"]),
@@ -28,6 +30,8 @@ STEPS = [
     ("Rejected: Apple's language model as picker", ["pick.py", "--shifts", "2"]),
     ("Delay budget from the logs", ["delay-logs/budget.py"]),
     ("Final edit sizes", ["delay-logs/edit_size.py"]),
+    ("What is retyped at release", ["edit_plan.py"]),
+    ("Edits in T3 Code's message box (saved trials)", ["t3-typing/pieces_summary.py", "multi"]),
     ("Timings", ["timing.py", "--report"]),
 ]
 

@@ -278,6 +278,7 @@ enum CommandLineTool {
             }
             if let timings {
                 object["voteMs"] = timings.vote.map { Int($0 / .milliseconds(1)) }
+                object["opinionsMissing"] = timings.opinionsMissing
                 if let startTime { object["startMs"] = startTime / .milliseconds(1) }
                 object["prepareMs"] = timings.prepare / .milliseconds(1)
                 object["releaseMs"] = Int(timings.releaseToText / .milliseconds(1))

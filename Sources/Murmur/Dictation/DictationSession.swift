@@ -27,6 +27,8 @@ final class DictationSession {
         var hinglishFinalize: Duration?
         /// `.voted`: choosing between the recognizers, vocabulary fixes included.
         var vote: Duration?
+        /// `.voted`: opinions that came too late.
+        var opinionsMissing: Int?
     }
 
     private(set) var timings = Timings()
@@ -437,13 +439,17 @@ final class DictationSession {
     }
 
     /// How long the other opinions may take once the primary recognizer has finished.
-    private static let opinionLimit: Duration = .milliseconds(400)
+    private static let opinionLimit: Duration = .milliseconds(150)
+    /// The preview is asked only with this many seconds or less unsettled. Up to there it finished as
+    /// fast as the others; with 8-28 s, common in long dictations, it took 0.5-1.9 s and its vote
+    /// changed nothing (2026-12-24).
+    private static let previewVoteLimit = 8.0
     /// See `InputPipe.closeWithSilence`. On the tuning recordings cut right at the end of speech
     /// (2026-12-24), 0.1 s saved 4 of 87 closing words; more saved no more.
     private static let closingSilence = 0.1
 
-    /// `.voted`: finishes all three recognizers side by side and lets them vote. The primary one is
-    /// waited for as usual; a late or failed second opinion is left out.
+    /// `.voted`: finishes the recognizers side by side and lets them vote. The primary one is waited
+    /// for as usual; a late or failed opinion is left out.
     private func finishVoting() async throws -> String {
         let (slowed, preview) = (opinionAnalyzer, previewAnalyzer)
         let (slowedCollector, previewCollector) = (opinionCollector, previewCollector)
@@ -455,7 +461,13 @@ final class DictationSession {
             try await slowed?.finalizeAndFinishThroughEndOfInput()
             return try await slowedCollector?.value ?? LiveTranscript()
         }
+        let asksPreview = unsettledSeconds(after: guesses.settledThrough) <= Self.previewVoteLimit
         let third = Task {
+            guard asksPreview else {
+                previewCollector?.cancel()
+                if let preview { Task { await preview.cancelAndFinishNow() } }
+                return LiveTranscript()
+            }
             try await preview?.finalizeAndFinishThroughEndOfInput()
             await previewCollector?.value
             return self.guesses
@@ -465,9 +477,11 @@ final class DictationSession {
         func votes(_ work: Task<LiveTranscript, any Error>, _ analyzer: SpeechAnalyzer?, _ name: String) async -> [PassVote.Word] {
             if let heard = try? await Self.value(of: work, within: max(deadline - .now, .zero)) { return heard.votes }
             Self.log.error("\(name, privacy: .public) opinion missing; voting without it")
+            timings.opinionsMissing = (timings.opinionsMissing ?? 0) + 1
             if let analyzer { Task { await analyzer.cancelAndFinishNow() } }
             return []
         }
+        timings.opinionsMissing = 0
         let passes = await [lead.votes, votes(second, slowed, "second"), votes(third, preview, "third")]
         let started = ContinuousClock.now
         let voted = PassVote.combine(passes, weights: [1, 0.9, 0.6], model: wordModel, typed: vocabulary.canonicalize)

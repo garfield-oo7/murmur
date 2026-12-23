@@ -62,6 +62,6 @@ if __name__ == "__main__":
                 r = app("live", [group[clip]], lanes=1, engine=name, env=env)[clip]
                 with open(OUT, "a") as f:
                     f.write(json.dumps({"round": n, "clip": clip, "engine": engine, "cores": cores, "after": busy(), "releaseMs": r["releaseMs"],
-                                        "voteMs": r.get("voteMs"), "tail": r["englishTailSec"], "at": time.strftime("%H:%M:%S")}) + "\n")
+                                        "voteMs": r.get("voteMs"), "missing": r.get("opinionsMissing"), "tail": r["englishTailSec"], "at": time.strftime("%H:%M:%S")}) + "\n")
         print("round", n, "done", flush=True)
     report(limit)
