@@ -153,6 +153,7 @@ enum CommandLineTool {
         let vocabulary = Vocabulary.load(userFile: options.userVocabulary)
         let kind = options.engine ?? (options.translate ? .mixed : TranscriptionEngine.Kind.current)
         if options.translate && kind != .mixed { usageError("--translate requires --engine hinglish") }
+        if options.realtime { await reserveInstalledModels(kind) }
         for file in options.files {
             if kind != .dictation, options.realtime {
                 try await transcribeLive(file, kind: kind, vocabulary: vocabulary, options: options)
@@ -207,6 +208,16 @@ enum CommandLineTool {
             let raw = try await collector.value
             try printResult(file: file, raw: raw, text: vocabulary.canonicalize(raw), kind: kind, options: options,
                             clock: options.realtime ? clock : nil)
+        }
+    }
+
+    /// macOS counts a model as installed per app, so a fresh build can't run a dictation session
+    /// until it reserves the languages. Only ones already on this Mac: this never downloads.
+    private static func reserveInstalledModels(_ kind: TranscriptionEngine.Kind) async {
+        let onDisk = await SpeechTranscriber.installedLocales + DictationTranscriber.installedLocales
+        for locale in [TranscriptionEngine.locale] + (kind == .mixed ? [TranscriptionEngine.hinglishLocale] : [])
+        where onDisk.contains(where: { $0.identifier(.bcp47) == locale.identifier(.bcp47) }) {
+            _ = try? await AssetInventory.reserve(locale: locale)
         }
     }
 
