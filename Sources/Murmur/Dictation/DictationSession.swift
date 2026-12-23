@@ -487,23 +487,29 @@ final class DictationSession {
     }
 
     private func startCapture(for module: any SpeechModule) async throws -> any AudioSource {
-        let source: any AudioSource = testAudio.map { FileSource(module: module, url: $0) }
-            ?? EngineSource(module: module, meter: meter)
+        if let testAudio { return try await begin(FileSource(module: module, url: testAudio)) }
         do {
-            try await begin(source)
+            return try await begin(EngineSource(module: module, meter: meter))
+        } catch DictationError.microphoneStuck {
+            // Only that engine is stuck; a new one opens normally. It gets longer, in case the mic
+            // is slow rather than stuck.
+            Self.log.error("the mic didn't open in time; trying once more")
+            return try await begin(EngineSource(module: module, meter: meter, openLimit: .seconds(8)))
+        }
+    }
+
+    private func begin(_ source: some AudioSource) async throws -> any AudioSource {
+        if let onMicLive {
+            let live = Unchecked(value: onMicLive)
+            source.pipe.onFirstBuffer { Task { @MainActor in live.value() } }
+        }
+        do {
+            try await source.start()
         } catch {
             await source.stop()
             throw error
         }
         return source
-    }
-
-    private func begin(_ source: some AudioSource) async throws {
-        if let onMicLive {
-            let live = Unchecked(value: onMicLive)
-            source.pipe.onFirstBuffer { Task { @MainActor in live.value() } }
-        }
-        try await source.start()
     }
 
     private func recordStats(from activeSource: (any AudioSource)? = nil) {

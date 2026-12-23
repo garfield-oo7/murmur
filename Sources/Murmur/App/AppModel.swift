@@ -25,7 +25,7 @@ final class AppModel {
         dictation.onError = { [weak self] error in
             switch error {
             case .microphoneNotAllowed, .modelNotInstalled, .accessibilityNotAllowed: self?.showSetup()
-            case .noMicrophone: break
+            case .noMicrophone, .microphoneStuck: break
             }
         }
         hotkey.register()

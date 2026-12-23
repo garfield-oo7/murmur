@@ -56,6 +56,7 @@ final class DictationController {
     @ObservationIgnored private var startTask: Task<Bool, Never>?
     @ObservationIgnored private var teardownTask: Task<Void, Never>?
     @ObservationIgnored private var teardownTyper: LiveTyper?
+    @ObservationIgnored private var relaunchTask: Task<Void, Never>?
     @ObservationIgnored private var pendingPress: PendingPress?
     @ObservationIgnored private var pressedAt = ContinuousClock.now
     /// Between ⌫ and the new recording starting.
@@ -245,6 +246,8 @@ final class DictationController {
             // Wait for any previous session's mic/typer teardown so rapid re-presses never race it.
             await self.awaitPreviousTeardown(prevTeardown)
             guard self.session === session else { return false }
+            // Also when Esc or a tap ended the dictation before the mic turned out to be stuck.
+            defer { self.relaunchIfMicrophoneStuck() }
             do {
                 try await session.start()
             } catch {
@@ -461,6 +464,21 @@ final class DictationController {
             hotkeyModifiers = pending.modifiers
             targetApp = NSWorkspace.shared.frontmostApplication ?? pending.app
             startSession()
+        }
+        relaunchIfMicrophoneStuck()
+    }
+
+    /// Nothing but quitting ends a stuck mic opening, so Murmur reopens itself once it has been
+    /// idle for a while. Not if that would lose the last text, which the menu then has alone.
+    private func relaunchIfMicrophoneStuck() {
+        guard EngineSource.hasStuckOpening else { return }
+        relaunchTask?.cancel()
+        relaunchTask = Task {
+            try? await Task.sleep(for: .seconds(30))
+            guard !Task.isCancelled, state == .idle, EngineSource.hasStuckOpening,
+                  lastTranscript == nil || history.isEnabled else { return }
+            Self.log.notice("relaunching to end a stuck mic opening")
+            SingleInstance.quitAndRelaunchNormally()
         }
     }
 

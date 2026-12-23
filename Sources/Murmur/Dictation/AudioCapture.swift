@@ -124,17 +124,34 @@ nonisolated final class EngineSource: AudioSource, @unchecked Sendable {
     private let module: any SpeechModule
     private let meter: LevelMeter?
     private let engine = AVAudioEngine()
-    // Written in start(), read in stop(); the controller never overlaps the two.
-    private var converter: HostClockConverter?
+    private let phase = Mutex(Phase.closed)
     private let drain = TapDrain()
+
+    private enum Phase {
+        case closed
+        case opening(CheckedContinuation<Void, any Error>)
+        case running(HostClockConverter)
+        /// Opening took longer than `openLimit`. Only the opening thread may still touch `engine`:
+        /// it can hold the engine's lock for good.
+        case abandoned
+    }
+
+    /// `AVAudioEngine.inputNode` never returns if Core Audio refuses a listener on its private
+    /// default-device aggregate (seen on macOS 27.0.1). The built-in mic opens in 60-440 ms.
+    private let openLimit: Duration
+    private static let stuckOpenings = Atomic<Int>(0)
+    /// An abandoned opening is still running, which costs about a third of a CPU core until
+    /// Murmur quits.
+    static var hasStuckOpening: Bool { stuckOpenings.load(ordering: .relaxed) > 0 }
 
     /// The tap hands audio over ~100 ms at a time, however small a buffer is asked for, so
     /// stop() waits for the part up to the release, but no longer than this.
     static let drainLimit: Duration = .milliseconds(120)
 
-    init(module: any SpeechModule, meter: LevelMeter?) {
+    init(module: any SpeechModule, meter: LevelMeter?, openLimit: Duration = .seconds(2)) {
         self.module = module
         self.meter = meter
+        self.openLimit = openLimit
     }
 
     func start() async throws {
@@ -145,14 +162,53 @@ nonisolated final class EngineSource: AudioSource, @unchecked Sendable {
         let deviceID = Microphone.audioDeviceID(of: device)
         if deviceID == nil { log.error("no Core Audio device for the mic; using the system default input") }
         let analyzerFormat = Unchecked(value: await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module]))
-        // Opening the device blocks; keep it off the caller's executor.
-        try await Task.detached(priority: .userInitiated) { [self] in
-            try open(deviceID, analyzerFormat: analyzerFormat.value)
-        }.value
+        try await withCheckedThrowingContinuation { waiter in
+            phase.withLock { $0 = .opening(waiter) }
+            // Its own thread, because an opening that never returns would keep one of the
+            // concurrency pool's few threads.
+            let thread = Thread { [self] in finishOpening(Result { try open(deviceID, analyzerFormat: analyzerFormat.value) }) }
+            thread.qualityOfService = .userInitiated
+            thread.start()
+            Task.detached { [weak self, openLimit] in
+                try? await Task.sleep(for: openLimit)
+                self?.abandonOpening()
+            }
+        }
+    }
+
+    private func finishOpening(_ result: Result<HostClockConverter, any Error>) {
+        let waiter = phase.withLock { phase -> CheckedContinuation<Void, any Error>? in
+            guard case .opening(let waiter) = phase else { return nil }
+            phase = if case .success(let converter) = result { .running(converter) } else { .closed }
+            return waiter
+        }
+        if let waiter {
+            waiter.resume(with: result.map { _ in })
+            return
+        }
+        // Too late: nobody will stop this engine.
+        if case .success = result { closeEngine() }
+        Self.stuckOpenings.subtract(1, ordering: .relaxed)
+        log.notice("abandoned mic opening returned")
+    }
+
+    private func abandonOpening() {
+        let waiter = phase.withLock { phase -> CheckedContinuation<Void, any Error>? in
+            guard case .opening(let waiter) = phase else { return nil }
+            phase = .abandoned
+            Self.stuckOpenings.add(1, ordering: .relaxed)
+            return waiter
+        }
+        waiter?.resume(throwing: DictationError.microphoneStuck)
+    }
+
+    private func closeEngine() {
+        engine.inputNode.removeTap(onBus: 0)
+        engine.stop()
     }
 
     /// Synchronous so the tap closure isn't actor-isolated: it runs on an audio thread.
-    private func open(_ deviceID: AudioDeviceID?, analyzerFormat: AVAudioFormat?) throws {
+    private func open(_ deviceID: AudioDeviceID?, analyzerFormat: AVAudioFormat?) throws -> HostClockConverter {
         let node = engine.inputNode
         if var deviceID {
             let status = node.withAudioUnit { unit in
@@ -167,7 +223,7 @@ nonisolated final class EngineSource: AudioSource, @unchecked Sendable {
               let converter = HostClockConverter(from: format, to: analyzerFormat ?? format) else {
             throw DictationError.noMicrophone
         }
-        self.converter = converter
+        if case .abandoned = phase.withLock({ $0 }) { throw DictationError.microphoneStuck }
         let pipe = self.pipe
         let meter = self.meter
         let drain = self.drain
@@ -189,13 +245,13 @@ nonisolated final class EngineSource: AudioSource, @unchecked Sendable {
             node.removeTap(onBus: 0)
             throw error
         }
+        return converter
     }
 
     func stop() async {
-        if let converter {
+        if case .running(let converter) = phase.withLock({ $0 }) {
             await drain.wait(through: mach_absolute_time(), atMost: Self.drainLimit)
-            engine.inputNode.removeTap(onBus: 0)
-            engine.stop()
+            closeEngine()
             if let tail = converter.finish() { pipe.yield(tail) }
         }
         pipe.finish()

@@ -6,6 +6,7 @@ import Speech
 
 enum DictationError: LocalizedError {
     case noMicrophone
+    case microphoneStuck
     case microphoneNotAllowed
     case modelNotInstalled
     case accessibilityNotAllowed
@@ -13,6 +14,7 @@ enum DictationError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .noMicrophone: "No microphone found."
+        case .microphoneStuck: "The microphone didn't start. Try again."
         case .microphoneNotAllowed: "Murmur isn't allowed to use the microphone."
         case .modelNotInstalled: "The speech model isn't downloaded yet."
         case .accessibilityNotAllowed: "Murmur needs Accessibility access to type into other apps. The text is in Murmur's menu."
