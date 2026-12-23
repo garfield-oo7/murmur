@@ -133,6 +133,10 @@ say -o /tmp/sample.wav --data-format=LEI16@16000 "open tilde slash dot claude"
 # What would Murmur type for this raw recognition? One line out per line in.
 echo "open a board request" | .build/debug/Murmur --canonicalize --user-vocabulary Resources/Vocabulary.txt
 
+# Does Murmur recover when macOS never finishes opening the mic? Injects that failure into a debug copy
+# (about a minute; quits your Murmur meanwhile and reopens it)
+scripts/mic-hang-test.sh
+
 # Live logs
 /usr/bin/log stream --info --predicate 'subsystem == "io.github.garfield-oo7.Murmur"'
 ```
