@@ -13,6 +13,8 @@ import Testing
     var ignoresSelection = false
     var dropsNextSelections = 0
     var refusalAfter: Int?
+    /// Freezes the whole process once, on this read, as a busy Mac does.
+    var stallsOnRead: Int?, allReads = 0
     var typed = 0, events: [String] = []
 
     init(_ text: String, caret: Int? = nil, lag: Int = 0) {
@@ -25,6 +27,8 @@ import Testing
 
     private func tick() {
         reads += 1
+        allReads += 1
+        if allReads == stallsOnRead { usleep(600_000) }
         guard !pending.isEmpty, reads > lag else { return }
         reads = 0
         let new = Array(pending.removeFirst().utf16)
@@ -61,6 +65,15 @@ import Testing
         #expect(box.events.joined().count < 20)
     }
 
+    /// Time this process spent frozen says nothing about whether the keys are coming.
+    @Test(arguments: 1...12)
+    func aStallOnABusyMacDoesNotAbandonTheEdit(read: Int) async {
+        let box = FakeBox(live, lag: 10)
+        box.stallsOnRead = read
+        #expect(await PieceEditor.edit(box, typed: live, at: 0, to: final) == .done)
+        #expect(box.text == final)
+    }
+
     @Test func aBoxThatRefusesSelectionsIsLeftUntouched() async {
         for refuses in [true, false] {
             let box = FakeBox(live)
@@ -77,7 +90,7 @@ import Testing
     @Test(arguments: ["\nNext paragraph", "Next paragraph"])
     func anotherParagraphAfterTheCaretFallsBack(after: String) async {
         let box = FakeBox(live + after, caret: live.utf16.count)
-        #expect(await PieceEditor.edit(box, typed: live, at: 0, to: final) == .unsupported(text: live))
+        #expect(await PieceEditor.edit(box, typed: live, at: 0, to: final) == .notHere(text: live))
         #expect(box.events.isEmpty)
     }
 
