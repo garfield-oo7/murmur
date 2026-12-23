@@ -309,15 +309,12 @@ enum TextInserter {
         let target = try await checkedField(for: text, evidence: evidence)
         let pid = target.pid
         let source = makePrivateSource()
-        let units = Array(target.text.utf16)
-        // Some apps truncate long unicode strings per event; ~20 UTF-16 units is safe.
-        var start = 0
-        while start < units.count {
-            if start > 0 {
+        var typed = 0
+        for (index, chunk) in LiveEdit.chunks(of: target.text).enumerated() {
+            if index > 0 {
                 let now = await Task.detached { recheck(target.field, pid: pid) }.value
                 guard !IsSecureEventInputEnabled(), NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
                       WriteSafety.mayKeepTyping(into: target.field, now: now) else {
-                    let typed = String(decoding: units[..<start], as: UTF16.self).count
                     log.notice("""
                         stopped typing after \(typed) chars, \(describe(now), privacy: .public), \
                         same element: \(now.element == target.field, privacy: .public)
@@ -327,11 +324,8 @@ enum TextInserter {
             } else {
                 guard !IsSecureEventInputEnabled() else { throw Failure.secureInput }
             }
-            var end = min(start + 20, units.count)
-            // Don't split a surrogate pair.
-            if end < units.count, UTF16.isTrailSurrogate(units[end]) { end -= 1 }
-            postText(Array(units[start..<end]), source: source)
-            start = end
+            postText(Array(chunk.utf16), source: source)
+            typed += chunk.count
             try? await Task.sleep(for: .milliseconds(5))
         }
         return target.text
@@ -398,6 +392,35 @@ enum TextInserter {
         var selection = CFRange()
         guard AXValueGetValue(rangeValue as! AXValue, .cfRange, &selection), selection.length == 0 else { return nil }
         return selection.location
+    }
+
+    /// The selection in UTF-16 offsets into the field, nil when unreadable.
+    nonisolated static func selection(in field: Field) -> Range<Int>? {
+        AXUIElementSetMessagingTimeout(field.element, axTimeout)
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(field.element, kAXSelectedTextRangeAttribute as CFString, &value) == .success,
+              let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+        var range = CFRange()
+        guard AXValueGetValue(value as! AXValue, .cfRange, &range), range.location >= 0, range.length >= 0 else { return nil }
+        return range.location..<range.location + range.length
+    }
+
+    /// Asks for a selection; false when the field refuses or doesn't answer.
+    nonisolated static func select(_ range: Range<Int>, in field: Field) -> Bool {
+        AXUIElementSetMessagingTimeout(field.element, axTimeout)
+        var wanted = CFRange(location: range.lowerBound, length: range.count)
+        guard let value = AXValueCreate(.cfRange, &wanted) else { return false }
+        return AXUIElementSetAttributeValue(field.element, kAXSelectedTextRangeAttribute as CFString, value) == .success
+    }
+
+    nonisolated static func text(in range: Range<Int>, of field: Field) -> String? {
+        AXUIElementSetMessagingTimeout(field.element, axTimeout)
+        var wanted = CFRange(location: range.lowerBound, length: range.count)
+        guard let argument = AXValueCreate(.cfRange, &wanted) else { return nil }
+        var value: CFTypeRef?
+        guard AXUIElementCopyParameterizedAttributeValue(field.element, kAXStringForRangeParameterizedAttribute as CFString,
+                                                         argument, &value) == .success else { return nil }
+        return value as? String
     }
 
     /// Checks whether the text right before the caret in `field` corresponds to `typed`.

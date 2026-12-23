@@ -230,6 +230,11 @@ final class LiveTyper {
                 return .nothingTyped
             }
             let target = text.isEmpty ? "" : current.space + text
+            if let reason = await replaceChangedWords(with: target) {
+                abortReason = abortReason ?? reason
+                return .leftAsIs(reason)
+            }
+            guard let current = self.placed else { return .written }
             if let reason = await apply(LiveEdit.reconcileEdit(from: current.typed, to: target)) {
                 abortReason = abortReason ?? reason
                 return .leftAsIs(reason)
@@ -241,6 +246,70 @@ final class LiveTyper {
             return .leftAsIs(reason)
         }
         return .nothingTyped
+    }
+
+    /// `defaults write io.github.garfield-oo7.Murmur replacesOnlyChangedWords -bool NO` goes back to
+    /// deleting to the first change.
+    private static var replacesOnlyChangedWords: Bool {
+        UserDefaults.standard.object(forKey: "replacesOnlyChangedWords") as? Bool ?? true
+    }
+    /// Apps that took no selection from accessibility, so later dictations don't wait to find out.
+    private static var withoutSelection: Set<pid_t> = []
+
+    /// Replaces only the words that changed, where the field allows it. `placed.typed` ends as what is
+    /// in the field: `target`, or, where it doesn't allow it, the live words, for `apply` to finish.
+    /// Returns why it had to stop, nil otherwise.
+    private func replaceChangedWords(with target: String) async -> String? {
+        guard Self.replacesOnlyChangedWords, !target.isEmpty, let placed, let pid = placed.pid, !Self.withoutSelection.contains(pid) else { return nil }
+        // Adding words at the end needs no selection.
+        guard LiveEdit.reconcileEdit(from: placed.typed, to: target).deleting > 0 else { return nil }
+        let (field, typed, anchor) = (placed.field, placed.typed, placed.anchor)
+        let read = await Task.detached { () -> TextInserter.CaretMatch?? in
+            TextInserter.matchedTextBeforeCaret(typed, anchor: anchor, in: field)
+        }.value
+        guard case .some(.some(let match)) = read else { return nil }
+        let started = ContinuousClock.now
+        let outcome = await PieceEditor.edit(Box(typer: self), typed: match.text, at: match.anchor, to: target)
+        switch outcome {
+        case .done:
+            self.placed?.typed = target
+            self.placed?.anchor = match.anchor
+            Self.log.notice("replaced only the changed words in \(ms(ContinuousClock.now - started), privacy: .public)")
+            return nil
+        case .unsupported(let text):
+            Self.withoutSelection.insert(pid)
+            self.placed?.typed = text
+            return nil
+        case .stopped(let reason, let text):
+            self.placed?.typed = text
+            return reason
+        }
+    }
+
+    /// The field being dictated into, for `PieceEditor`.
+    private final class Box: EditableField {
+        private let typer: LiveTyper
+        init(typer: LiveTyper) { self.typer = typer }
+
+        private func read<T: Sendable>(_ body: @escaping @Sendable (TextInserter.Field) -> T?) async -> T? {
+            guard let field = typer.placed?.field else { return nil }
+            return await Task.detached { body(field) }.value
+        }
+        func select(_ range: Range<Int>) async -> Bool { await read { TextInserter.select(range, in: $0) } ?? false }
+        func selection() async -> Range<Int>? { await read { TextInserter.selection(in: $0) } }
+        func text(in range: Range<Int>) async -> String? { await read { TextInserter.text(in: range, of: $0) } }
+        func refusal() async -> String? {
+            guard var field = typer.placed?.field, let pid = typer.placed?.pid else { return "no active field" }
+            let same = field
+            if let reason = await typer.midEditRecheck(expectedField: &field, expectedPID: pid, afterDeletes: false) { return reason }
+            // The offsets belong to the old element.
+            return field == same ? nil : "the field was replaced while editing"
+        }
+        func type(_ chunk: String) async {
+            guard !typer.aborted, !IsSecureEventInputEnabled() else { return }
+            TextInserter.postText(Array(chunk.utf16), source: typer.source)
+            try? await Task.sleep(for: .milliseconds(5))
+        }
     }
 
     private enum Refusal {
@@ -470,7 +539,7 @@ final class LiveTyper {
             }
         }
         if failure == nil {
-            for (index, chunk) in Self.chunks(of: edit.typing).enumerated() {
+            for (index, chunk) in LiveEdit.chunks(of: edit.typing).enumerated() {
                 if aborted {
                     failure = "cancelled"
                     break
@@ -554,21 +623,5 @@ final class LiveTyper {
             }
         }
         return "focus moved while editing (\(TextInserter.describe(now)))"
-    }
-
-    /// Up to 20 UTF-16 units each (some apps truncate longer strings per event), never
-    /// splitting a character.
-    private static func chunks(of text: String) -> [String] {
-        var chunks: [String] = []
-        var chunk = ""
-        for character in text {
-            if !chunk.isEmpty, chunk.utf16.count + character.utf16.count > 20 {
-                chunks.append(chunk)
-                chunk = ""
-            }
-            chunk.append(character)
-        }
-        if !chunk.isEmpty { chunks.append(chunk) }
-        return chunks
     }
 }
