@@ -11,6 +11,8 @@ nonisolated enum FocusedField {
     struct Read: @unchecked Sendable { // AXUIElement can be used from any thread.
         let element: AXUIElement
         let subrole: WriteSafety.Subrole
+        /// Where the element is, in accessibility coordinates; nil if it isn't a text box.
+        let textBox: CGRect?
     }
 
     private static let axTimeout: Float = 0.2
@@ -51,7 +53,22 @@ nonisolated enum FocusedField {
         } else {
             note("pid \(pid): \(subrole)")
         }
-        return Read(element: element, subrole: subrole)
+        return Read(element: element, subrole: subrole, textBox: textBox(of: element))
+    }
+
+    private static let textRoles: Set<String> = [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole]
+
+    private static func textBox(of element: AXUIElement) -> CGRect? {
+        let names = [kAXRoleAttribute, kAXPositionAttribute, kAXSizeAttribute] as CFArray
+        var values: CFArray?
+        guard AXUIElementCopyMultipleAttributeValues(element, names, [], &values) == .success,
+              let values = values as? [CFTypeRef], values.count == 3,
+              let role = values[0] as? String, textRoles.contains(role),
+              CFGetTypeID(values[1]) == AXValueGetTypeID(), CFGetTypeID(values[2]) == AXValueGetTypeID() else { return nil }
+        var origin = CGPoint.zero, size = CGSize.zero
+        guard AXValueGetValue(values[1] as! AXValue, .cgPoint, &origin),
+              AXValueGetValue(values[2] as! AXValue, .cgSize, &size) else { return nil }
+        return CGRect(origin: origin, size: size)
     }
 
     /// Firefox reports only its window as focused until an assistive app asks for its full

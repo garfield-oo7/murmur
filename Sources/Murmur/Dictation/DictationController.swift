@@ -406,7 +406,7 @@ final class DictationController {
     // MARK: Focus
 
     /// Reads every 0.5 s until the text is in which field has focus and whether it is a
-    /// password field, for the check before writing. `asksForTree`: Electron apps and Firefox
+    /// password field, for the check before writing, and where it is, for the pill. `asksForTree`: Electron apps and Firefox
     /// are asked to expose their text fields.
     private func trackFocus(of session: DictationSession, asksForTree: Bool) {
         focusTask?.cancel()
@@ -415,6 +415,11 @@ final class DictationController {
                 let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
                 let read = await Task.detached { pid.flatMap { FocusedField.read(pid: $0, asksForTree: asksForTree) } }.value
                 guard !Task.isCancelled, self.session === session else { return }
+                self.pill.follow(read?.textBox.flatMap { box in
+                    NSScreen.screens.first.map {
+                        PillPlacement.appKitRect(fromAccessibility: box, primaryScreenHeight: $0.frame.height)
+                    }
+                })
                 var owner: pid_t = 0
                 if let read, AXUIElementGetPid(read.element, &owner) == .success {
                     self.evidence.record(read.subrole, about: TextInserter.Field(pid: owner, element: read.element))
