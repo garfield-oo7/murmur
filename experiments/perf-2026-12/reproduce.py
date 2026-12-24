@@ -35,7 +35,14 @@ STEPS = [
     ("Delay budget from the logs", ["delay-logs/budget.py"]),
     ("Final edit sizes", ["delay-logs/edit_size.py"]),
     ("What is retyped at release", ["edit_plan.py"]),
-    ("Edits in T3 Code's message box (saved trials)", ["t3-typing/pieces_summary.py", "final2"]),
+    ("Edits in T3 Code's message box, the shipped editor (saved run)", ["t3-typing/swift/replay.py"]),
+    ("The same with the page frozen, and with the user interfering (saved run)", ["t3-typing/swift/attacks.py"]),
+    ("Marks of the double-space full stop in failed messages", ["t3-typing/damage.py"]),
+    ("Errors in real dictations", ["real-errors/budget.py"]),
+    ("Errors in real dictations, by close reading", ["real-errors/read_score.py"]),
+    ("Recognizers prepared ahead (saved run)", ["warm-start/summarize.py", os.path.join(WORK, "warm-start")]),
+    ("Opening the real microphone, and what opening it ahead would save", ["warm-start/real_opens.py"]),
+    ("Memory (saved run)", ["memory_cost.py", "--report"]),
     ("Timings", ["timing.py", "--report"]),
 ]
 

@@ -12,7 +12,8 @@ Nothing here holds dictated text; the scripts read a private copy that `setup.sh
 - `heldout.py`: the first finalists, on every group of recordings and five audio shifts. `as_built.py`: the
   engine as finally built, 10-20 s recordings included. `options.py`: everything tested, on one scale.
 - `app_vs_harness.py`: whether the app's own vote does what these scripts say.
-- `t3-typing/stall.cjs`: the final edit while T3's page is frozen. Run it before touching `PieceEditor.swift`.
+- `t3-typing/swift/run.sh`: the shipped `PieceEditor.swift` against T3's real message box, also while its page
+  is frozen or the user types and clicks. Run `freeze`, `user` and `emoji` before touching that file.
 - `app_eval.py`, `timing.py`: whole dictation sessions, for text and for delay.
 - `delay-logs/`, `real-errors/`, `t3-typing/`, `warm-start/`: one question each, with its own runner.
 - `memory.py --guard` keeps the study under a memory limit. `privacy_check.py` guards the public repo.

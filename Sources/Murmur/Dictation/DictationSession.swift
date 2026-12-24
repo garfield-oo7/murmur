@@ -478,15 +478,16 @@ final class DictationSession {
         // The others are all there is if the primary one failed, so they get as long as it would have.
         let deadline = ContinuousClock.now + (failure == nil ? Self.opinionLimit : Self.finalizeLimit)
         func votes(_ work: Task<LiveTranscript, any Error>, _ analyzer: SpeechAnalyzer?, _ name: String) async -> [PassVote.Word] {
-            if let heard = try? await Self.value(of: work, within: max(deadline - .now, .zero)) { return heard.votes }
+            if let heard = try? await Self.value(of: work, within: max(deadline - .now, .milliseconds(10))) { return heard.votes }
             Self.log.error("\(name, privacy: .public) opinion missing; voting without it")
             timings.opinionsMissing = (timings.opinionsMissing ?? 0) + 1
             if let analyzer { Task { await analyzer.cancelAndFinishNow() } }
             return []
         }
         timings.opinionsMissing = 0
-        let passes = await [failure == nil ? lead.votes : [], votes(second, slowed, "second"), votes(third, preview, "third")]
+        var passes = await [failure == nil ? lead.votes : [], votes(second, slowed, "second"), votes(third, preview, "third")]
         if let failure {
+            if passes.allSatisfy(\.isEmpty) { passes = [lead.votes] }
             guard passes.contains(where: { !$0.isEmpty }) else { throw failure }
             Self.log.error("primary recognizer failed (\(failure, privacy: .public)); using the other opinions")
         }

@@ -308,10 +308,12 @@ final class LiveTyper {
             // The offsets belong to the old element.
             return field == same ? nil : "the field was replaced while editing"
         }
-        func type(_ chunk: String) async {
-            guard !typer.aborted, !IsSecureEventInputEnabled() else { return }
+        func type(_ chunk: String) async -> Bool {
+            guard !typer.aborted, !IsSecureEventInputEnabled(), let pid = typer.placed?.pid,
+                  NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return false }
             TextInserter.postText(Array(chunk.utf16), source: typer.source)
             try? await Task.sleep(for: .milliseconds(5))
+            return true
         }
     }
 
@@ -385,6 +387,14 @@ final class LiveTyper {
             self.placed?.typed = matched.text
             self.placed?.anchor = matched.anchor
         case .some(nil):
+            // The shape of the mismatch, never the words: these failures left nothing to explain them.
+            let found = await Task.detached { () -> (String, Bool)? in
+                guard let at = TextInserter.selection(in: field) else { return nil }
+                let start = max(0, at.lowerBound - typed.utf16.count - 8)
+                return TextInserter.text(in: start..<at.lowerBound, of: field).map { ($0, at.isEmpty) }
+            }.value
+            let shape = found.map { LiveEdit.mismatch(typed: typed, beforeCaret: $0.0) + ($0.1 ? "" : ", text selected") } ?? "unreadable"
+            Self.log.notice("typed text not found before the caret: \(shape, privacy: .public)")
             return .refused("the text before the caret is not what Murmur typed")
         case nil:
             break

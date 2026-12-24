@@ -265,6 +265,27 @@ public enum LiveEdit {
         return matched
     }
 
+    /// How what is in the field differs from `typed`, for the log: places and kinds of characters, never
+    /// the text. Compares back from the caret.
+    public static func mismatch(typed: String, beforeCaret: String) -> String {
+        func kind(_ c: Character?) -> String {
+            guard let c else { return "nothing" }
+            if c.isNewline { return "line break" }
+            if c.isWhitespace { return "space" }
+            if c == "." { return "full stop" }
+            return c.isLetter ? "letter" : c.isNumber ? "digit" : c.isPunctuation ? "punctuation" : "other"
+        }
+        let (want, have) = (Array(typed), Array(beforeCaret))
+        let same = zip(want.reversed(), have.reversed()).prefix { sameTypedCharacter($0, $1) }.count
+        var line = "typed \(want.count), \(same) match back from the caret, then typed \(kind(want.dropLast(same).last)) but found \(kind(have.dropLast(same).last))"
+        // Words cut from the middle line up again further left; a caret elsewhere never does.
+        let rest = Array(want.dropLast(same)), left = Array(have.dropLast(same).suffix(12))
+        if left.count == 12, let end = (12...max(12, rest.count)).last(where: { $0 <= rest.count && zip(rest[($0 - 12)..<$0], left).allSatisfy { sameTypedCharacter($0, $1) } }) {
+            line += ", \(rest.count - end) missing there"
+        }
+        return line
+    }
+
     private static func isValidTrimmedPrefix(
         in beforeCaret: String,
         suffix: String,

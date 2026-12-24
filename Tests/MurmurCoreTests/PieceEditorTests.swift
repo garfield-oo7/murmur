@@ -16,6 +16,9 @@ import Testing
     /// Freezes the whole process once, on this read, as a busy Mac does.
     var stallsOnRead: Int?, allReads = 0
     /// A busy page: accepts selections, and carries them out only from this read on.
+    /// Carries out waiting selections one per read, and notes any that lands after a key was pressed.
+    var oneSelectionPerRead = false, selectedWhileTyped = false
+    var typesBefore: Int?, clicksOnRefusal: Int?
     var selectsFromRead = 0, waiting: [Range<Int>] = []
     var typed = 0, events: [String] = []
 
@@ -31,7 +34,10 @@ import Testing
         reads += 1
         allReads += 1
         if allReads == stallsOnRead { usleep(600_000) }
-        if allReads >= selectsFromRead { for r in waiting { selected = r }; waiting = [] }
+        if allReads >= selectsFromRead, !waiting.isEmpty {
+            if !pending.isEmpty { selectedWhileTyped = true }
+            if oneSelectionPerRead { selected = waiting.removeFirst() } else { selected = waiting.last!; waiting = [] }
+        }
         guard !pending.isEmpty, reads > lag else { return }
         reads = 0
         let new = Array(pending.removeFirst().utf16)
@@ -42,7 +48,7 @@ import Testing
         if refusesSelection { return false }
         if dropsNextSelections > 0 { dropsNextSelections -= 1; return true }
         if ignoresSelection || range.upperBound > units.count { return true }
-        if allReads < selectsFromRead { waiting.append(range) } else { selected = range }
+        if allReads < selectsFromRead || !waiting.isEmpty { waiting.append(range) } else { selected = range }
         return true
     }
     func selection() async -> Range<Int>? { tick(); return selected }
@@ -50,8 +56,15 @@ import Testing
         tick()
         return range.upperBound <= units.count ? String(decoding: units[range], as: UTF16.self) : nil
     }
-    func refusal() async -> String? { refusalAfter.map { typed >= $0 } == true ? "focus moved" : nil }
-    func type(_ chunk: String) async { typed += 1; events.append(chunk); pending.append(chunk) }
+    func refusal() async -> String? {
+        if let click = clicksOnRefusal { selected = click..<click }
+        return refusalAfter.map { typed >= $0 } == true ? "focus moved" : nil
+    }
+    func type(_ chunk: String) async -> Bool {
+        if typed == typesBefore { return false }
+        typed += 1; events.append(chunk); pending.append(chunk)
+        return true
+    }
 }
 
 /// One at a time: the tests that freeze the main thread would freeze the others too.
@@ -115,6 +128,31 @@ import Testing
         #expect(await PieceEditor.edit(box, typed: live, at: 0, to: final) == .untouched)
         #expect(box.events.isEmpty)
         #expect(box.selected == live.utf16.count..<live.utf16.count)
+    }
+
+    @Test func aClickDuringTheEditGetsNoKeysAndKeepsItsPlace() async {
+        let box = FakeBox("My own words. " + live)
+        box.clicksOnRefusal = 5
+        guard case .stopped("the caret moved", _) = await PieceEditor.edit(box, typed: live, at: 14, to: final) else { return #expect(Bool(false)) }
+        #expect(box.events.isEmpty)
+        #expect(box.selected == 5..<5)
+    }
+
+    @Test func anotherAppInFrontStopsBetweenKeys() async {
+        let box = FakeBox(live)
+        box.typesBefore = 1
+        guard case .stopped = await PieceEditor.edit(box, typed: live, at: 0, to: final) else { return #expect(Bool(false)) }
+        #expect(box.events.count == 1)
+    }
+
+    /// Copies of a request that pile up on a frozen page may run after the first one shows.
+    @Test func repeatedRequestsAreAllDoneBeforeTheFirstKey() async {
+        let box = FakeBox("My own words. " + live)
+        box.selectsFromRead = 300
+        box.oneSelectionPerRead = true
+        #expect(await PieceEditor.edit(box, typed: live, at: 14, to: final) == .done)
+        #expect(box.text == "My own words. " + final)
+        #expect(!box.selectedWhileTyped)
     }
 
     @Test func noPieceStartsWithASpace() {

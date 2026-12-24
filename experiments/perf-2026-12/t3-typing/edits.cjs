@@ -31,39 +31,6 @@ function middleEdit(from, to) {
   return { before: a.slice(0, start).join(""), deleted: a.slice(start, a.length - end).join(""), typing: b.slice(start, b.length - end).join(""), after: a.slice(a.length - end).join("") };
 }
 
-/** LiveEdit.pieces: each changed run of words, last first; runs under 12 characters apart are one. */
-function pieces(from, to) {
-  const split = (t) => { const out = []; for (const g of graphemes(t)) { const last = out.at(-1)?.at(-1); if (last !== undefined && (/\s/.test(g) === /\s/.test(last) || /\s/.test(last))) out.at(-1).push(g); else out.push([g]); } return out; };
-  const A = split(from), B = split(to), key = (w) => w.join("");
-  const lcs = Array.from({ length: A.length + 1 }, () => new Int32Array(B.length + 1));
-  for (let i = A.length - 1; i >= 0; i--) for (let j = B.length - 1; j >= 0; j--)
-    lcs[i][j] = key(A[i]) === key(B[j]) ? lcs[i + 1][j + 1] + 1 : Math.max(lcs[i + 1][j], lcs[i][j + 1]);
-  const runs = [];
-  let i = 0, j = 0, at = 0, into = 0;
-  while (i < A.length || j < B.length) {
-    const a = at, b = into;
-    while (i < A.length && !(j < B.length && key(A[i]) === key(B[j])) && (j >= B.length || lcs[i + 1][j] >= lcs[i][j + 1])) at += A[i++].length;
-    while (j < B.length && !(i < A.length && key(A[i]) === key(B[j])) && (i >= A.length || lcs[i][j + 1] >= lcs[i + 1][j])) into += B[j++].length;
-    if (at > a || into > b) {
-      const last = runs.at(-1);
-      if (last && a - last[1] < 12) { last[1] = at; last[3] = into; } else runs.push([a, at, b, into]);
-    } else { at += A[i++].length; into += B[j++].length; }
-  }
-  const f = graphemes(from), w = graphemes(to), space = (g) => /\s/.test(g);
-  return runs.reverse().map(([a, b, c, d]) => {
-    while (a < b && c < d && f[a] === w[c]) { a++; c++; }
-    while (a < b && c < d && f[b - 1] === w[d - 1]) { b--; d--; }
-    if (c === d && a < b) {
-      let left = a - 1; while (left >= 0 && space(f[left])) left--;
-      let right = b; while (right < f.length && space(f[right])) right++;
-      if (left >= 0) { c -= a - left; a = left; } else if (right < f.length) { d += right + 1 - b; b = right + 1; }
-    }
-    // Pieces are typed milliseconds apart, and two events that start with a space make a full stop.
-    while (c < d && c > 0 && a > 0 && space(w[c])) { a--; c--; }
-    return { offset: f.slice(0, a).join("").length, deleted: f.slice(a, b).join(""), typing: w.slice(c, d).join("") };
-  }).filter((p) => p.deleted || p.typing);
-}
-
 /** A small seeded generator, so every run makes the same edits. */
 function random(seed) {
   let a = seed >>> 0;
@@ -92,4 +59,4 @@ function sentence(rng, words, odd = 0.08) {
   return out.join(" ") + ".";
 }
 
-module.exports = { pieces, graphemes, chunks, suffixEdit, middleEdit, random, sentence, WORDS };
+module.exports = { graphemes, chunks, suffixEdit, middleEdit, random, sentence, WORDS };

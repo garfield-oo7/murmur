@@ -12,8 +12,8 @@ import Foundation
     func text(in range: Range<Int>) async -> String?
     /// Whether it is still right to press keys: nil, or why not.
     func refusal() async -> String?
-    /// Presses keys that type `chunk` over the selection.
-    func type(_ chunk: String) async
+    /// Presses keys that type `chunk` over the selection. False, with nothing pressed, when they would go elsewhere.
+    func type(_ chunk: String) async -> Bool
 }
 
 /// Turns the live words into the final text by replacing only the words that changed: selects each
@@ -33,9 +33,9 @@ import Foundation
     }
 
     /// `typed` is in the box at `anchor` with the caret right after it, as just read back. `patience`
-    /// is for all the waiting together; an app that isn't busy uses a few hundredths of it.
+    /// is for the whole edit; an app that isn't busy uses a hundredth of it.
     public static func edit(_ field: some EditableField, typed: String, at anchor: Int, to target: String,
-                            patience: Duration = .seconds(3)) async -> Outcome {
+                            patience: Duration = .seconds(5)) async -> Outcome {
         let pieces = LiveEdit.pieces(from: typed, to: target)
         guard !pieces.isEmpty else { return .done }
         guard await endsAt(anchor + typed.utf16.count, field) else { return .untouched }
@@ -46,7 +46,7 @@ import Foundation
             let old = start..<start + piece.deleted.utf16.count
             let caret = anchor + text.utf16.count
             if old != caret..<caret {
-                switch await select(field, old, &left, { await shows(field, old, piece.deleted) }) {
+                switch await select(field, old, caret: caret, &left, { await shows(field, old, piece.deleted) }) {
                 case .shown: break
                 case .refused where text == typed: return .untouched
                 case .refused, .neverShown:
@@ -55,8 +55,12 @@ import Foundation
                     return .stopped("the app didn't select the words to change", text: text)
                 }
             }
-            if let reason = await field.refusal() { return .stopped(reason, text: text) }
-            for chunk in LiveEdit.chunks(of: piece.typing) { await field.type(chunk) }
+            if let reason = await spend(&left, { await field.refusal() }) { return .stopped(reason, text: text) }
+            // A click since then moved the caret, and the user's place is theirs: no keys, no moving it back.
+            guard await field.selection() == old else { return .stopped("the caret moved", text: text) }
+            for chunk in LiveEdit.chunks(of: piece.typing) {
+                guard await field.type(chunk) else { return .stopped("another app came in front", text: text) }
+            }
             let units = Array(text.utf16)
             text = String(decoding: units[..<piece.offset], as: UTF16.self) + piece.typing
                 + String(decoding: units[(piece.offset + piece.deleted.utf16.count)...], as: UTF16.self)
@@ -70,7 +74,7 @@ import Foundation
         }
         let caret = anchor + text.utf16.count
         if await field.selection() != caret..<caret {
-            guard await select(field, caret..<caret, &left, { await field.selection() == caret..<caret }) == .shown else {
+            guard await ask(field, caret..<caret, &left, { await field.selection() == caret..<caret }).shown else {
                 return .stopped("the caret couldn't be put back", text: text)
             }
         }
@@ -83,7 +87,10 @@ import Foundation
     /// the last letter too.
     private static func endsAt(_ end: Int, _ field: some EditableField) async -> Bool {
         for _ in 0..<2 {
-            if let next = await field.text(in: end..<end + 1), !next.isEmpty { return false }
+            // One unit is half an emoji, which some apps give as nothing.
+            for length in 1...2 {
+                if let next = await field.text(in: end..<end + length), !next.isEmpty { return false }
+            }
             guard end > 0, let last = await field.text(in: end - 1..<end), !last.isEmpty else { return false }
         }
         return true
@@ -91,22 +98,39 @@ import Foundation
 
     private enum Selected { case shown, refused, neverShown }
 
-    /// Asks for a selection until it shows. A request that arrives while the page is updating is dropped
-    /// without a word, so it is repeated, less and less often: a busy page carries them all out at once.
-    private static func select(_ field: some EditableField, _ range: Range<Int>, _ left: inout Duration, _ shows: () async -> Bool) async -> Selected {
-        var turn = Duration.milliseconds(40), asked = 0
+    /// Selects `range` so that nothing asked for earlier can still move the selection.
+    ///
+    /// A request that arrives while the page is updating is dropped without a word, so it is repeated. A
+    /// page that was only frozen then carries out every copy, and one could land after the first key.
+    /// Requests are carried out in order, so after a repeat the caret is asked for, and once that shows
+    /// the range again: done when both showed at the first asking.
+    private static func select(_ field: some EditableField, _ range: Range<Int>, caret: Int, _ left: inout Duration,
+                               _ shows: () async -> Bool) async -> Selected {
+        var clean = true, askedBefore = false
+        while true {
+            let asked = await ask(field, range, &left, shows)
+            guard asked.shown else { return asked.refused && !askedBefore ? .refused : .neverShown }
+            if asked.times == 1, clean { return .shown }
+            askedBefore = true
+            let back = await ask(field, caret..<caret, &left) { await field.selection() == caret..<caret }
+            guard back.shown else { return .neverShown }
+            clean = back.times == 1
+        }
+    }
+
+    /// Asks for one selection, less and less often, until it shows. `refused`: turned down at once.
+    /// The first wait outlasts ordinary freezes, so that few requests are repeated: with 40 ms, a page
+    /// freezing for 60 ms again and again never gave a clean answer.
+    private static func ask(_ field: some EditableField, _ range: Range<Int>, _ left: inout Duration,
+                            _ shows: () async -> Bool) async -> (shown: Bool, times: Int, refused: Bool) {
+        var turn = Duration.milliseconds(300), times = 0
         repeat {
-            guard await field.select(range) else { return asked == 0 ? .refused : .neverShown }
-            asked += 1
-            if await until(turn, &left, shows) {
-                guard asked > 1 else { return .shown }
-                // Let the repeats run out before any key.
-                try? await Task.sleep(for: .milliseconds(30))
-                if await shows() { return .shown }
-            }
+            guard await spend(&left, { await field.select(range) }) else { return (false, times, times == 0) }
+            times += 1
+            if await until(turn, &left, shows) { return (true, times, false) }
             turn *= 2
         } while left > .zero
-        return .neverShown
+        return (false, times, false)
     }
 
     private static func shows(_ field: some EditableField, _ range: Range<Int>, _ text: String) async -> Bool {
@@ -114,9 +138,16 @@ import Foundation
         return range.isEmpty ? true : await field.text(in: range) == text
     }
 
-    /// One look costs at most this much patience. A busy Mac can freeze Murmur itself for a while, which
+    /// One call costs at most this much patience. A busy Mac can freeze Murmur itself for a while, which
     /// says nothing about the app.
-    private static let costliestLook = Duration.milliseconds(500)
+    private static let costliestCall = Duration.milliseconds(500)
+
+    private static func spend<T>(_ left: inout Duration, _ call: () async -> T) async -> T {
+        let began = ContinuousClock.now
+        let answer = await call()
+        left -= min(ContinuousClock.now - began, costliestCall)
+        return answer
+    }
 
     /// Waits up to `turn` of what is `left`.
     private static func until(_ turn: Duration, _ left: inout Duration, _ holds: () async -> Bool) async -> Bool {
@@ -126,7 +157,7 @@ import Foundation
             if await holds() { return true }
             guard turn > .zero else { return false }
             try? await Task.sleep(for: .milliseconds(1))
-            let cost = min(ContinuousClock.now - began, costliestLook)
+            let cost = min(ContinuousClock.now - began, costliestCall)
             turn -= cost
             left -= cost
         }

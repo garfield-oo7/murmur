@@ -57,4 +57,12 @@ import Testing
         #expect(LiveEdit.pieces(from: "it’s fine", to: "it's fine").isEmpty)
         #expect(LiveEdit.pieces(from: "it’s fine and done", to: "it's fine and dusted") == [.init(offset: 15, deleted: "one", typing: "usted")])
     }
+
+    @Test func aMismatchIsDescribedWithoutItsWords() {
+        let typed = "please check the merge queue before the release goes out to everyone"
+        let holed = typed.replacingOccurrences(of: " before the release", with: "")
+        #expect(LiveEdit.mismatch(typed: typed, beforeCaret: "Hi. " + holed) == "typed 68, 22 match back from the caret, then typed letter but found letter, 19 missing there")
+        #expect(LiveEdit.mismatch(typed: "ab cd", beforeCaret: "a. cd") == "typed 5, 3 match back from the caret, then typed letter but found full stop")
+        #expect(LiveEdit.mismatch(typed: "ab", beforeCaret: "") == "typed 2, 0 match back from the caret, then typed letter but found nothing")
+    }
 }
