@@ -495,7 +495,10 @@ final class DictationController {
     /// at launch, when a dictation ends and when the engine changes. A press that comes first, or
     /// after a vocabulary or live-typing change, builds its own as before.
     func prepareSpare() async {
-        guard SpareRecognizers.isOn else { return spares.release() }
+        guard SpareRecognizers.isOn else {
+            spareMicrophone.release()
+            return spares.release()
+        }
         guard state == .idle else { return }
         let vocabulary = Vocabulary.load()
         await spares.prepare(.init(vocabulary: vocabulary, live: wantsLiveText), vocabulary: vocabulary)
