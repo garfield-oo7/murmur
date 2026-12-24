@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Idea c: Apple's on-device language model picks between the passes' words, only where the vote is
 close. It never writes a word of its own. TUNE clips; compared with the user's word model on the same
-slots. `--shifts N` uses the first N audio shifts."""
+slots. `--shifts N` uses the first N audio shifts.
+
+"whole sentences" is the fairer question: every option as the full sentence Murmur would type, with the
+user's names and terms given. An independent check found the first way of asking left both out."""
 import statistics
 from rescore import *
 from ceiling import W
@@ -54,14 +57,28 @@ def questions(group, shifts, margin):
     return qs, state
 
 
+def in_full(questions_, state):
+    """The same questions with each option written out as the sentence Murmur would type."""
+    texts, owner = [], []
+    for _, slots, top, asked in state:
+        for n, (qid, options) in asked.items():
+            low = max(0, n - 14)
+            for o in options:
+                texts.append(render(slots[low:n + 11], top[low:n] + [o] + top[n + 1:n + 11]))
+                owner.append(qid)
+    full = {}
+    for qid, text in zip(owner, canonicalize(texts)): full.setdefault(qid, []).append(text)
+    return [{**q, "sentence": "___", "options": full[q["id"]]} for q in questions_]
+
+
 if __name__ == "__main__":
     shifts = SHIFTS[:int(sys.argv[sys.argv.index("--shifts") + 1])] if "--shifts" in sys.argv else SHIFTS[:2]
     model = lm.Trigrams(lm.corpus()[0])
-    for margin in (0.6, 0.35):
+    for margin, whole in ((0.6, False), (0.35, False), (0.6, True)):
         for l in ("short", "long"):
             g = clips(l, "tune")
             qs, state = questions(g, shifts, margin)
-            answers = ask(qs)
+            answers = ask(in_full(qs, state), hints()[:80], shards=1) if whole else ask(qs)
             out = {key: render(slots, [asked[n][1][answers[asked[n][0]][0]] if n in asked and answers[asked[n][0]][0] >= 0 else k for n, k in enumerate(top)])
                    for key, slots, top, asked in state}
             one = per_clip(right(run([(US, "")], [1], g, shifts), g, shifts), g, shifts)
@@ -71,6 +88,6 @@ if __name__ == "__main__":
             c = compare(per_clip(word, g, shifts), per_clip(picked, g, shifts), draws=1000)
             times = [a[1] for a in answers.values()]
             changed = sum(a[0] > 0 for a in answers.values())
-            print(f"margin {margin} {l:5} one pass {100 * (1 - sum(e for e, _ in one.values()) / sum(n for _, n in one.values())):.2f}  voted {pct(voted)}  word model {pct(word)}  Apple's model picks {pct(picked)} "
+            print(f"margin {margin}{', whole sentences' if whole else ''} {l:5} one pass {100 * (1 - sum(e for e, _ in one.values()) / sum(n for _, n in one.values())):.2f}  voted {pct(voted)}  word model {pct(word)}  Apple's model picks {pct(picked)} "
                   f"({c['points']:+.2f} [{c['low']:+.2f},{c['high']:+.2f}] against the word model)  questions per clip {len(qs) / len(state):.1f}, answered against the vote {changed}/{len(qs)}, "
                   f"failed {sum(a[0] < 0 for a in answers.values())}, ms each on a busy Mac {statistics.median(times)}", flush=True)
