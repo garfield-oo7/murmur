@@ -22,7 +22,10 @@ How to read the configuration changes:
 - One in a step where you changed nothing: opening an engine posts one by itself, and Murmur would
   throw each spare away. SpareMicrophone must then ignore the first.
 
-Then by hand in a build of this branch, with the built-in mic chosen. Follow along with:
+Then by hand in a build of this branch, with the built-in mic chosen. Do it in two rounds. First as built:
+the audio is read without the 100 ms tap, and nothing is opened ahead. If that is good, open it ahead too:
+  defaults write io.github.garfield-oo7.Murmur opensMicrophoneAhead -bool YES
+and restart Murmur (-bool NO goes back). Follow along with:
   log stream --predicate 'subsystem == "io.github.garfield-oo7.Murmur" AND category == "audio"'
 Dictate a short sentence after each of these. The first and last words must be there.
  1. Nothing: just launched and idle for a minute. The orange dot is off until the key goes down.
