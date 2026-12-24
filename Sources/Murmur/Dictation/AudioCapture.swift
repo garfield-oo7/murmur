@@ -402,7 +402,9 @@ nonisolated enum SlowedAudio {
             var converter: HostClockConverter?
             var relabelled: AVAudioFormat?
             for await input in box.value {
-                let format = input.buffer.format
+                // `input.buffer` makes a new copy each time, so one is held while its memory is read.
+                let heard = input.buffer
+                let format = heard.format
                 if converter == nil {
                     // The same samples, said to be recorded at a lower rate, then brought back up.
                     relabelled = AVAudioFormat(commonFormat: format.commonFormat, sampleRate: (format.sampleRate * speed).rounded(),
@@ -410,11 +412,13 @@ nonisolated enum SlowedAudio {
                     converter = relabelled.flatMap { HostClockConverter(from: $0, to: format) }
                 }
                 guard let converter, let relabelled,
-                      let copy = AVAudioPCMBuffer(pcmFormat: relabelled, frameCapacity: input.buffer.frameLength) else { return }
-                copy.frameLength = input.buffer.frameLength
-                let from = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input.buffer.audioBufferList))
-                for (source, target) in zip(from, UnsafeMutableAudioBufferListPointer(copy.mutableAudioBufferList)) {
-                    if let a = source.mData, let b = target.mData { memcpy(b, a, Int(min(source.mDataByteSize, target.mDataByteSize))) }
+                      let copy = AVAudioPCMBuffer(pcmFormat: relabelled, frameCapacity: heard.frameLength) else { return }
+                copy.frameLength = heard.frameLength
+                withExtendedLifetime(heard) {
+                    let from = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: heard.audioBufferList))
+                    for (source, target) in zip(from, UnsafeMutableAudioBufferListPointer(copy.mutableAudioBufferList)) {
+                        if let a = source.mData, let b = target.mData { memcpy(b, a, Int(min(source.mDataByteSize, target.mDataByteSize))) }
+                    }
                 }
                 if let slow = converter.convert(copy, hostTime: 0) { out.yield(slow) }
             }
