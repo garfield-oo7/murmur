@@ -103,6 +103,7 @@ final class DictationController {
             // the current dictation finishes instead of getting silently dropped.
             keyIsDown = true
             pendingPress = PendingPress(modifiers: modifiers, app: NSWorkspace.shared.frontmostApplication)
+            typer?.hurry()
             return true
         case .starting, .listening:
             return false
@@ -357,7 +358,10 @@ final class DictationController {
                 if self.session === session {
                     if let failureMessage {
                         // Never play happy "Pop" when text did not land; warn immediately.
+                        // A press that is already waiting still starts: its words would be lost.
+                        let waiting = self.pendingPress
                         self.fail(message: failureMessage)
+                        self.pendingPress = waiting
                         self.reset()
                     } else {
                         if didInsert { Sound.stop.play() }
@@ -397,6 +401,7 @@ final class DictationController {
         }
         guard let session, state != .idle else { return }
         let oldTyper = typer
+        oldTyper?.hurry()
         let oldStart = startTask
         let prevTeardown = teardownTask
         let prevTeardownTyper = teardownTyper
@@ -486,7 +491,8 @@ final class DictationController {
     /// at launch, when a dictation ends and when the engine changes. A press that comes first, or
     /// after a vocabulary or live-typing change, builds its own as before.
     func prepareSpare() async {
-        guard SpareRecognizers.isOn, state == .idle else { return }
+        guard SpareRecognizers.isOn else { return spares.release() }
+        guard state == .idle else { return }
         let vocabulary = Vocabulary.load()
         await spares.prepare(.init(vocabulary: vocabulary, live: wantsLiveText), vocabulary: vocabulary)
     }

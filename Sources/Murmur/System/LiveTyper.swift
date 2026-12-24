@@ -51,6 +51,8 @@ final class LiveTyper {
     private var placed: Placed?
     /// Live words may still be written. Off after a failed check, at release and at Esc.
     private var live = true
+    /// The user is waiting for something else: don't wait for the app to show the typed text.
+    private var hurried = false
     /// Hard stop after teardown timeout or cancellation: never post another keystroke.
     private var aborted = false
     /// Preserved if a live edit aborted mid-dictation (even if deletes emptied `placed.typed`).
@@ -91,6 +93,7 @@ final class LiveTyper {
         stopLive()
         await enqueue {
             guard let placed = self.placed, !placed.typed.isEmpty else { return }
+            self.hurried = true
             if let reason = await self.refusalAfterRetries() {
                 Self.log.notice("not erasing: \(reason, privacy: .public)")
                 return
@@ -101,6 +104,9 @@ final class LiveTyper {
     }
 
     // MARK: Writing
+
+    /// The key was pressed again, or Esc: decide on the final text at the next look.
+    func hurry() { hurried = true }
 
     /// Hard-stops any in-flight or queued deletes/typing so a timed-out teardown can never
     /// post keystrokes after a new session starts.
@@ -298,7 +304,11 @@ final class LiveTyper {
             guard let field = typer.placed?.field else { return nil }
             return await Task.detached { body(field) }.value
         }
-        func select(_ range: Range<Int>) async -> Bool { await read { TextInserter.select(range, in: $0) } ?? false }
+        func select(_ range: Range<Int>) async -> Bool {
+            // In T3, selecting takes the focus. Never while a password is being typed somewhere.
+            guard !typer.aborted, !IsSecureEventInputEnabled() else { return false }
+            return await read { TextInserter.select(range, in: $0) } ?? false
+        }
         func selection() async -> Range<Int>? { await read { TextInserter.selection(in: $0) } }
         func text(in range: Range<Int>) async -> String? { await read { TextInserter.text(in: range, of: $0) } }
         func refusal() async -> String? {
@@ -329,19 +339,19 @@ final class LiveTyper {
 
     /// `refusal` with the caret checked, asking again a few times while the app doesn't answer.
     private func refusalAfterRetries() async -> String? {
-        var unanswered = 0, mismatched: ContinuousClock.Instant?
+        let began = ContinuousClock.now
+        var unanswered = 0, mismatched = false
         while unanswered < 4 {
             guard let placed else { return "no active field" }
             switch await refusal(placed, checkingCaret: true) {
             case nil:
-                if let mismatched { Self.log.notice("the typed text was there after all, \(ms(ContinuousClock.now - mismatched), privacy: .public) later") }
+                if mismatched { Self.log.notice("the typed text was there after all, after \(ms(ContinuousClock.now - began), privacy: .public)") }
                 return nil
             case .refused(let reason): return reason
             case .mismatch(let reason):
                 // Of 7 mismatches while speaking, 2 were gone by the release: the app's text just lagged.
-                let since = mismatched ?? .now
-                mismatched = since
-                guard ContinuousClock.now - since < Self.mismatchLimit, !aborted else { return reason }
+                mismatched = true
+                guard ContinuousClock.now - began < Self.mismatchLimit, !aborted, !hurried else { return reason }
                 try? await Task.sleep(for: .milliseconds(100))
             case .noAnswer:
                 unanswered += 1
@@ -350,8 +360,8 @@ final class LiveTyper {
         }
         return "the app didn't answer which field has focus"
     }
-    /// How long the final text waits for the app to show what Murmur typed.
-    private static let mismatchLimit: Duration = .seconds(1)
+    /// The last look for what Murmur typed starts by now; one takes 0.1 s, more in a slow app.
+    private static let mismatchLimit: Duration = .milliseconds(800)
 
     /// Why the field may not be written now, nil if it may: the field of the first write must
     /// still have focus in the frontmost app (or have regenerated inside the same app with
