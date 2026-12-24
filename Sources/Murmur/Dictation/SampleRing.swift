@@ -24,8 +24,9 @@ nonisolated final class SampleRing: @unchecked Sendable {
     /// Samples thrown away because the reader fell more than the capacity behind.
     var droppedCount: Int { dropped.load(ordering: .relaxed) }
 
-    /// Realtime thread only.
+    /// Realtime thread only. Refused once closed, so the reader's end is final.
     func write(_ source: UnsafePointer<Float>, count: Int, hostTime: UInt64, endHostTime: UInt64) {
+        guard !closed.load(ordering: .acquiring) else { return }
         let at = written.load(ordering: .relaxed)
         guard count > 0, at + count - taken.load(ordering: .acquiring) <= Self.capacity else {
             dropped.add(max(count, 0), ordering: .relaxed)

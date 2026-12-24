@@ -135,6 +135,16 @@ nonisolated protocol AudioSource: AnyObject, Sendable {
     func stopped() async
 }
 
+/// A microphone that can be made ready before the press that starts it.
+nonisolated protocol SpareSource: AudioSource {
+    /// Whether `open()` has finished and `start()` only has to start the hardware.
+    var isOpen: Bool { get }
+    /// The engine that `AVAudioEngineConfigurationChange` names.
+    var engineID: ObjectIdentifier { get }
+    /// Everything short of starting the hardware.
+    func open() async throws
+}
+
 /// Prototype-style escape hatch: these AVFoundation/Speech objects aren't Sendable, but
 /// each is only used from one task at a time.
 nonisolated struct Unchecked<T>: @unchecked Sendable { let value: T }
@@ -152,7 +162,7 @@ private nonisolated let log = Logger(subsystem: "io.github.garfield-oo7.Murmur",
 /// Replaced CaptureInputSequenceProvider, whose
 /// capture session (with the level tap) kept ~3 MB of shared memory per dictation on macOS 27
 /// and took 75-161 ms to stop.
-nonisolated final class EngineSource: AudioSource, @unchecked Sendable {
+nonisolated final class EngineSource: SpareSource, @unchecked Sendable {
     let pipe = InputPipe()
     let name = "engine"
     private let module: any SpeechModule
@@ -161,8 +171,9 @@ nonisolated final class EngineSource: AudioSource, @unchecked Sendable {
     private let meter: LevelMeter?
     private let engine = AVAudioEngine()
     private let phase = Mutex(Phase.closed)
-    private let drain = CaptureDrain()
-    private let ring = SampleRing()
+    private let forwarder = CaptureForwarder()
+    /// The device and the sample rate it had when the engine was built around it.
+    private let builtFor = Mutex<(device: AudioDeviceID, rate: Double)?>(nil)
     private let stopping = Mutex<Task<Void, Never>?>(nil)
 
     private enum Phase {
@@ -187,8 +198,8 @@ nonisolated final class EngineSource: AudioSource, @unchecked Sendable {
 
     /// A sink node gets the audio every IO cycle (512 frames, ~11 ms) where a tap holds it back
     /// for at least 100 ms ("Supported range is [100, 400] ms", AVAudioNode.h). stop() waits for
-    /// the part up to the release, but no longer than this.
-    static let drainLimit: Duration = .milliseconds(60)
+    /// the part up to the release, but no longer than this (only a slow, e.g. wireless, mic gets near).
+    static let drainLimit: Duration = .milliseconds(120)
 
     init(module: any SpeechModule, format: AVAudioFormat? = nil, meter: LevelMeter?, openLimit: Duration = .seconds(2)) {
         self.module = module
@@ -197,7 +208,7 @@ nonisolated final class EngineSource: AudioSource, @unchecked Sendable {
         self.openLimit = openLimit
     }
 
-    /// Whether `open()` has finished and `start()` only has to start the hardware.
+    var engineID: ObjectIdentifier { ObjectIdentifier(engine) }
     var isOpen: Bool { phase.withLock { if case .opened = $0 { true } else { false } } }
 
     /// Builds and prepares the engine without starting the hardware.
@@ -218,14 +229,20 @@ nonisolated final class EngineSource: AudioSource, @unchecked Sendable {
     }
 
     func start() async throws {
-        if !isOpen { try await open() }
+        let openedAhead = isOpen
+        if !openedAhead { try await open() }
         try await guarded { waiter in
             self.phase.withLock { phase in
                 if case .opened(let converter) = phase { phase = .starting(waiter, converter) } else { waiter.resume(throwing: CancellationError()) }
             }
         } work: { [self] in
             guard case .starting(_, let converter) = phase.withLock({ $0 }) else { throw CancellationError() }
-            forward(to: converter)
+            // The connection keeps the format it was made with, so a mic that is gone or runs at
+            // another rate by now needs a new engine.
+            if openedAhead, let built = builtFor.withLock({ $0 }), Self.sampleRate(of: built.device) != built.rate {
+                throw DictationError.noMicrophone
+            }
+            forwarder.start(converter, into: pipe, meter: meter)
             try engine.start()
             return converter
         }
@@ -259,7 +276,7 @@ nonisolated final class EngineSource: AudioSource, @unchecked Sendable {
             }
         }
         if let waiter {
-            if case .failure = result { ring.close() }
+            if case .failure = result { forwarder.ring.close() }
             waiter.resume(with: result.map { _ in })
             return
         }
@@ -285,7 +302,7 @@ nonisolated final class EngineSource: AudioSource, @unchecked Sendable {
 
     private func closeEngine() {
         engine.stop()
-        ring.close()
+        forwarder.ring.close()
     }
 
     /// Synchronous so the sink's block isn't actor-isolated: it runs on the audio IO thread.
@@ -306,7 +323,8 @@ nonisolated final class EngineSource: AudioSource, @unchecked Sendable {
             throw DictationError.noMicrophone
         }
         if case .abandoned = phase.withLock({ $0 }) { throw DictationError.microphoneStuck }
-        let ring = self.ring
+        if let deviceID, let rate = Self.sampleRate(of: deviceID) { builtFor.withLock { $0 = (deviceID, rate) } }
+        let ring = forwarder.ring
         let ticksPerFrame = Double(AVAudioTime.hostTime(forSeconds: 1)) / format.sampleRate
         // Realtime thread: copy the first channel and leave.
         let sink = AVAudioSinkNode { timestamp, frames, list in
@@ -323,17 +341,51 @@ nonisolated final class EngineSource: AudioSource, @unchecked Sendable {
         return converter
     }
 
-    /// Converts what the sink leaves in the ring, on a thread of its own, until the ring closes.
-    private func forward(to converter: HostClockConverter) {
-        let (ring, pipe, meter, drain, rate) = (ring, pipe, meter, drain, engine.inputNode.outputFormat(forBus: 0).sampleRate)
-        guard let mono = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1) else { return }
-        let box = Unchecked(value: mono)
+    /// Nil if the device is gone.
+    private static func sampleRate(of device: AudioDeviceID) -> Double? {
+        var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyNominalSampleRate,
+                                                 mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var rate = 0.0
+        var size = UInt32(MemoryLayout<Double>.size)
+        return AudioObjectGetPropertyData(device, &address, 0, nil, &size, &rate) == noErr ? rate : nil
+    }
+
+    func stop() async {
+        let (wasRunning, wasOpened) = phase.withLock { phase in
+            switch phase {
+            case .running: return (true, false)
+            case .opened: phase = .closed; return (false, true)
+            default: return (false, false)
+            }
+        }
+        // Refuses later audio, so the recognizers needn't wait for the hardware, which takes
+        // ~16 ms to stop.
+        if wasRunning { await forwarder.finish(through: mach_absolute_time(), atMost: Self.drainLimit) }
+        pipe.finish()
+        if wasRunning || wasOpened {
+            stopping.withLock { $0 = $0 ?? Task.detached(priority: .userInitiated) { [self] in closeEngine() } }
+        }
+    }
+
+    func stopped() async { await stopping.withLock { $0 }?.value }
+}
+
+/// Converts what the audio thread leaves in the ring, on a thread of its own. Only that thread
+/// converts and yields, the converter's remainder included, so nothing is lost or out of order.
+nonisolated final class CaptureForwarder: Sendable {
+    let ring = SampleRing()
+    private let delivered = CaptureDrain()
+    private let ended = CaptureDrain()
+
+    func start(_ converter: HostClockConverter, into pipe: InputPipe, meter: LevelMeter?) {
+        let box = Unchecked(value: converter.inputFormat)
+        let (ring, delivered, ended) = (ring, delivered, ended)
         let thread = Thread {
             // The meter's fall-off is tuned for ~100 ms steps.
-            let meterStep = Int(rate / 10)
+            let meterStep = Int(box.value.sampleRate / 10)
             var loudness: [Float] = []
             while ring.read({ samples, count, through in
-                defer { drain.delivered(through: through) }
+                defer { delivered.delivered(through: through) }
                 guard count > 0, let buffer = AVAudioPCMBuffer(pcmFormat: box.value, frameCapacity: AVAudioFrameCount(count)) else { return }
                 buffer.frameLength = AVAudioFrameCount(count)
                 buffer.floatChannelData![0].update(from: samples, count: count)
@@ -346,33 +398,21 @@ nonisolated final class EngineSource: AudioSource, @unchecked Sendable {
                     }
                 }
             }) {}
+            if let tail = converter.finish() { pipe.yield(tail) }
+            ended.delivered(through: 1)
             if ring.droppedCount > 0 { log.error("dropped \(ring.droppedCount) samples: the converter fell behind") }
         }
         thread.qualityOfService = .userInteractive
         thread.start()
     }
 
-    func stop() async {
-        let (converter, wasOpened) = phase.withLock { phase -> (HostClockConverter?, Bool) in
-            switch phase {
-            case .running(let converter): return (converter, false)
-            case .opened: phase = .closed; return (nil, true)
-            default: return (nil, false)
-            }
-        }
-        if let converter {
-            await drain.wait(through: mach_absolute_time(), atMost: Self.drainLimit)
-            // Later audio is refused from here, so the recognizers needn't wait for the hardware,
-            // which takes ~16 ms to stop.
-            if let tail = converter.finish() { pipe.yield(tail) }
-        }
-        pipe.finish()
-        if converter != nil || wasOpened {
-            stopping.withLock { $0 = $0 ?? Task.detached(priority: .userInitiated) { [self] in closeEngine() } }
-        }
+    /// Waits up to `limit` for the audio up to `host`, then returns once all that arrived is in the
+    /// pipe. The last step only converts what is left (~11 ms of audio); its limit is for a broken converter.
+    func finish(through host: UInt64, atMost limit: Duration) async {
+        await delivered.wait(through: host, atMost: limit)
+        ring.close()
+        await ended.wait(through: 1, atMost: .seconds(1))
     }
-
-    func stopped() async { await stopping.withLock { $0 }?.value }
 }
 
 /// Lets stop() wait for the audio up to a moment to arrive: woken by its delivery, not by polling.
@@ -426,8 +466,8 @@ nonisolated final class HostClockConverter: Sendable {
         var frames: AVAudioFramePosition = 0
         var ended = false
     }
-    // A lock, not confinement: stop() flushes while a last tap callback may still be running.
     private let state: Mutex<State>
+    var inputFormat: AVAudioFormat { state.withLock { Unchecked(value: $0.converter.inputFormat) }.value }
 
     init?(from input: AVAudioFormat, to output: AVAudioFormat) {
         guard let converter = AVAudioConverter(from: input, to: output) else { return nil }
@@ -441,7 +481,9 @@ nonisolated final class HostClockConverter: Sendable {
             if state.start == nil { state.start = CMClockMakeHostTimeFromSystemUnits(hostTime) }
             let ratio = state.converter.outputFormat.sampleRate / buffer.format.sampleRate
             var pending: AVAudioPCMBuffer? = buffer
-            return Self.input(from: &state, capacity: AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 64) { status in
+            // The converter holds some audio back, and what doesn't fit in the output is lost: with 64
+            // spare frames, a longer buffer after shorter ones lost whole blocks.
+            return Self.input(from: &state, capacity: AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 4096) { status in
                 status.pointee = pending == nil ? .noDataNow : .haveData
                 defer { pending = nil }
                 return pending

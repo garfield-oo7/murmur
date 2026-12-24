@@ -499,12 +499,18 @@ final class DictationController {
         guard state == .idle else { return }
         let vocabulary = Vocabulary.load()
         await spares.prepare(.init(vocabulary: vocabulary, live: wantsLiveText), vocabulary: vocabulary)
-        guard state == .idle, testAudio == nil, AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
+        // Not before the previous dictation's microphone is off; another may end while waiting.
+        var ended: Task<Void, Never>?
+        while let task = teardownTask, task != ended {
+            await task.value
+            ended = task
+        }
+        guard state == .idle else { return }
+        guard testAudio == nil, AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
               let waiting = spares.waiting else { return spareMicrophone.release() }
-        // Not before the previous dictation's microphone is off.
-        await teardownTask?.value
-        await spareMicrophone.prepare(format: waiting.format, module: waiting.module, meter: meter)
-        relaunchIfMicrophoneStuck()
+        // One that gets stuck is no reason to relaunch before the next dictation: at launch, that
+        // could repeat for ever with nobody there.
+        await spareMicrophone.prepare { EngineSource(module: waiting.module, format: waiting.format, meter: meter) }
     }
 
     private func reset() {

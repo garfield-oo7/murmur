@@ -46,10 +46,23 @@ final class Record: @unchecked Sendable {
 
 guard await AVCaptureDevice.requestAccess(for: .audio) else { print("No microphone permission for this terminal."); exit(1) }
 
-func engineCase(_ name: String, sink: Bool, idle: Double) async throws {
+/// `change`: asks for another sound output while the engine is only prepared, as happens to a spare.
+func engineCase(_ name: String, sink: Bool, idle: Double, change: Bool = false) async throws {
     let engine = AVAudioEngine()
     let record = Record()
+    let observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { _ in
+        print("  [\(clock.string(from: .now))] the engine posted a CONFIGURATION CHANGE")
+    }
+    defer { NotificationCenter.default.removeObserver(observer) }
     let input = engine.inputNode
+    // As Murmur does: point the engine at a device by its id. Does that alone post a change?
+    var device = AudioDeviceID(0)
+    var size: UInt32 = 4
+    var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: 0)
+    AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &device)
+    if let unit = input.audioUnit {
+        AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &device, 4)
+    }
     let format = input.outputFormat(forBus: 0)
     if sink {
         let node = AVAudioSinkNode { time, frames, _ in record.add(frames, time.pointee.mHostTime); return noErr }
@@ -60,10 +73,11 @@ func engineCase(_ name: String, sink: Bool, idle: Double) async throws {
     }
     engine.prepare()
     step("\(name): PREPARED, NOT STARTED for \(Int(idle)) s. Is the orange dot off?")
+    if change { print("  NOW choose another sound output in Control Centre (or plug headphones in or out).") }
     try await Task.sleep(for: .seconds(idle))
     step("\(name): STARTED for 3 s. The orange dot should be on.")
     let t = mach_absolute_time()
-    try engine.start()
+    do { try engine.start() } catch { return print("  start() FAILED: \(error)") }
     print("  start() returned after \(show(ms(mach_absolute_time()) - ms(t)))")
     try await Task.sleep(for: .seconds(3))
     engine.pause()
@@ -121,6 +135,7 @@ func halCase(frames asked: UInt32, idle: Double) async throws {
 
 try await engineCase("tap (today)", sink: false, idle: 5)
 try await engineCase("sink node", sink: true, idle: 45)
+try await engineCase("sink node, output changed while it waited", sink: true, idle: 20, change: true)
 try await halCase(frames: 512, idle: 5)
 try await halCase(frames: 128, idle: 5)
 step("done")

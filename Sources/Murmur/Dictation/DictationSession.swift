@@ -638,8 +638,9 @@ final class DictationSession {
 
     private func startCapture(for module: any SpeechModule, format: AVAudioFormat? = nil) async throws -> any AudioSource {
         if let testAudio { return try await begin(FileSource(module: module, url: testAudio)) }
+        // Whatever is wrong with the one opened ahead, a fresh one gets its full chance.
+        if let ready = await spareMicrophone?.start({ try await begin($0) }) { return ready }
         do {
-            if let ready = spareMicrophone?.take() { return try await begin(ready) }
             return try await begin(EngineSource(module: module, format: format, meter: meter))
         } catch DictationError.microphoneStuck {
             // Only that engine is stuck; a new one opens normally. It gets longer, in case the mic
