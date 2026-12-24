@@ -145,6 +145,15 @@ import Testing
         #expect(box.events.count == 1)
     }
 
+    /// Selected words would be replaced by the user's next key.
+    @Test func anotherAppInFrontBeforeTheFirstKeyLeavesNoSelection() async {
+        let box = FakeBox(live)
+        box.typesBefore = 0
+        guard case .stopped = await PieceEditor.edit(box, typed: live, at: 0, to: final) else { return #expect(Bool(false)) }
+        #expect(box.text == live)
+        #expect(box.selected == live.utf16.count..<live.utf16.count)
+    }
+
     /// Copies of a request that pile up on a frozen page may run after the first one shows.
     @Test func repeatedRequestsAreAllDoneBeforeTheFirstKey() async {
         let box = FakeBox("My own words. " + live)

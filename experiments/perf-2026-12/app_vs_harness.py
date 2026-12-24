@@ -6,7 +6,7 @@ from as_built import *
 
 def saved(engine, length, part, shift):
     """{clip id: row} of the newest saved run that has these clips."""
-    names = {"today": ("today", "transcription"), "voted": ("voted",)}[engine]
+    names = {"today": ("today", "transcription"), "new": ("new",), "voted": ("voted",)}[engine]
     for name in (f"{e}-live-{p}-{length}{s}-0.json" for p in ("heldout-tune", "tune") for e in names for s in (f"-{shift or 'pad0'}", "" if not shift else f"-{shift}")):
         path = os.path.join(WORK, "app", name)
         if os.path.exists(path):
@@ -15,6 +15,14 @@ def saved(engine, length, part, shift):
 
 
 if __name__ == "__main__":
+    print("This branch as it ships (vote off) against today, whole sessions, original timing:")
+    for length in ("short", "long"):
+        both = [{}, {}]
+        for part in ("tune", "heldout"):
+            for into, e in zip(both, ("today", "new")): into.update(score({i: r["text"] for i, r in saved(e, length, part, "").items()}, clips(length, part)))
+        a, b = (sum(n - x for x, n in s.values()) for s in both)
+        t = t_interval(*both)
+        print(f"  {length:6} {len(both[0])} clips, {sum(n for _, n in both[0].values())} words: {a} to {b}  {t[0]:+.2f} [{t[1]:+.2f}, {t[2]:+.2f}]")
     model, pooled = lm.Trigrams(from_history()), ({}, {}, {}, {})
     for shift in ("", "pad20"):
         for length in ("short", "long"):

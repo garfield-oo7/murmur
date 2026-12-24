@@ -486,7 +486,7 @@ final class DictationController {
     /// at launch, when a dictation ends and when the engine changes. A press that comes first, or
     /// after a vocabulary or live-typing change, builds its own as before.
     func prepareSpare() async {
-        guard state == .idle else { return }
+        guard SpareRecognizers.isOn, state == .idle else { return }
         let vocabulary = Vocabulary.load()
         await spares.prepare(.init(vocabulary: vocabulary, live: wantsLiveText), vocabulary: vocabulary)
     }
@@ -546,7 +546,8 @@ final class DictationController {
             first timestamp \(t.firstTimestamp ?? -1, format: .fixed(precision: 3), privacy: .public)s, \
             unsettled en \(seconds(t.englishTail), privacy: .public) hi \(seconds(t.hinglishTail), privacy: .public), \
             finalize en \(t.englishFinalize.map(ms) ?? "–", privacy: .public) hi \(t.hinglishFinalize.map(ms) ?? "–", privacy: .public), \
-            release→text \(ms(t.releaseToText), privacy: .public)
+            release→text \(ms(t.releaseToText), privacy: .public), \
+            quiet before release \(t.quietAtEnd.map(ms) ?? "–", privacy: .public)
             """)
     }
 }

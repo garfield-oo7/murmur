@@ -202,7 +202,7 @@ final class LiveTyper {
                     Self.log.notice("stopped typing live: \(reason, privacy: .public)")
                 }
                 return
-            case .refused(let reason):
+            case .refused(let reason), .mismatch(let reason):
                 live = false
                 abortReason = abortReason ?? reason
                 Self.log.notice("stopped typing live: \(reason, privacy: .public)")
@@ -235,7 +235,7 @@ final class LiveTyper {
                 return .leftAsIs(reason)
             }
             guard let current = self.placed else { return .written }
-            if let reason = await apply(LiveEdit.reconcileEdit(from: current.typed, to: target)) {
+            if let reason = await apply(LiveEdit.reconcileEdit(from: current.typed, to: target), last: true) {
                 abortReason = abortReason ?? reason
                 return .leftAsIs(reason)
             }
@@ -321,22 +321,37 @@ final class LiveTyper {
         /// The app didn't answer the focus read in time; it may on the next try.
         case noAnswer
         case refused(String)
+        /// The text before the caret isn't what Murmur typed, or the app doesn't show it yet.
+        case mismatch(String)
     }
 
     private static let retryDelay: Duration = .milliseconds(250)
 
     /// `refusal` with the caret checked, asking again a few times while the app doesn't answer.
     private func refusalAfterRetries() async -> String? {
-        for _ in 0..<4 {
+        var unanswered = 0, mismatched: ContinuousClock.Instant?
+        while unanswered < 4 {
             guard let placed else { return "no active field" }
             switch await refusal(placed, checkingCaret: true) {
-            case nil: return nil
+            case nil:
+                if let mismatched { Self.log.notice("the typed text was there after all, \(ms(ContinuousClock.now - mismatched), privacy: .public) later") }
+                return nil
             case .refused(let reason): return reason
-            case .noAnswer: try? await Task.sleep(for: Self.retryDelay)
+            case .mismatch(let reason):
+                // Of 7 mismatches while speaking, 2 were gone by the release: the app's text just lagged.
+                let since = mismatched ?? .now
+                mismatched = since
+                guard ContinuousClock.now - since < Self.mismatchLimit, !aborted else { return reason }
+                try? await Task.sleep(for: .milliseconds(100))
+            case .noAnswer:
+                unanswered += 1
+                try? await Task.sleep(for: Self.retryDelay)
             }
         }
         return "the app didn't answer which field has focus"
     }
+    /// How long the final text waits for the app to show what Murmur typed.
+    private static let mismatchLimit: Duration = .seconds(1)
 
     /// Why the field may not be written now, nil if it may: the field of the first write must
     /// still have focus in the frontmost app (or have regenerated inside the same app with
@@ -395,7 +410,7 @@ final class LiveTyper {
             }.value
             let shape = found.map { LiveEdit.mismatch(typed: typed, beforeCaret: $0.0) + ($0.1 ? "" : ", text selected") } ?? "unreadable"
             Self.log.notice("typed text not found before the caret: \(shape, privacy: .public)")
-            return .refused("the text before the caret is not what Murmur typed")
+            return .mismatch("the text before the caret is not what Murmur typed")
         case nil:
             break
         }
@@ -497,7 +512,8 @@ final class LiveTyper {
     /// Posts the edit, keeping `placed.typed` exact after every step. Revalidates secure input
     /// and frontmost app on every step, tolerates transient AX timeouts and same-app non-secure
     /// element re-renders so deletes don't leave text cut short, and never posts after `abort()`.
-    private func apply(_ edit: LiveEdit.Edit) async -> String? {
+    /// `last`: nothing reads the field after this edit.
+    private func apply(_ edit: LiveEdit.Edit, last: Bool = false) async -> String? {
         guard !aborted, let initialPlaced = placed, !edit.isEmpty else {
             return aborted ? "cancelled" : nil
         }
@@ -578,7 +594,16 @@ final class LiveTyper {
         }
         if suspended && postedDelete && !aborted {
             // The window server may route the last ⌫ after posting returns.
-            try? await Task.sleep(for: .milliseconds(80))
+            if last {
+                // The cancel keys stay off as long, but nobody waits for it.
+                suspended = false
+                Task { [suspendCancelKeys] in
+                    try? await Task.sleep(for: .milliseconds(80))
+                    suspendCancelKeys(false)
+                }
+            } else {
+                try? await Task.sleep(for: .milliseconds(80))
+            }
         }
         return failure
     }

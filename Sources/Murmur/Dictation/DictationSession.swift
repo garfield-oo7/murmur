@@ -29,6 +29,8 @@ final class DictationSession {
         var vote: Duration?
         /// `.voted`: opinions that came too late.
         var opinionsMissing: Int?
+        /// From the last loud buffer to the last one: how long after speaking the key was let go.
+        var quietAtEnd: Duration?
     }
 
     private(set) var timings = Timings()
@@ -151,8 +153,16 @@ final class DictationSession {
         if engineKind == .speech || engineKind == .voted,
            let spare = spares?.take(.init(vocabulary: vocabulary, live: onLiveText != nil, engine: engineKind)) {
             recognizer?.release()
-            try await startSpeechSession(spare)
-            return
+            let show = onLiveText
+            do {
+                try await startSpeechSession(spare)
+                return
+            } catch where source != nil {
+                // The microphone is fine, so the spare's recognizers went stale: start over with new ones.
+                Self.log.error("the spare recognizers didn't start (\(error, privacy: .public)); making new ones")
+                await cancel()
+                onLiveText = show
+            }
         }
 
         guard await AssetInventory.status(forModules: [module]) == .installed else {
@@ -648,6 +658,7 @@ final class DictationSession {
     private func recordStats(from activeSource: (any AudioSource)? = nil) {
         guard let stats = (activeSource ?? source)?.pipe.stats else { return }
         timings.audioSeconds = stats.seconds
+        timings.quietAtEnd = meter?.quietAtEnd
         timings.buffers = stats.buffers
         timings.pressToFirstAudio = stats.firstAt.map { $0 - pressedAt }
         timings.drainEndedEarly = stats.upstreamEnded

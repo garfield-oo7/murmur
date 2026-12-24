@@ -55,11 +55,17 @@ import Foundation
                     return .stopped("the app didn't select the words to change", text: text)
                 }
             }
+            // The words stay selected: in T3, asking for the caret after focus moved pulls focus back to the
+            // message box, and the user's next keys with it (measured 2026-12-24).
             if let reason = await spend(&left, { await field.refusal() }) { return .stopped(reason, text: text) }
             // A click since then moved the caret, and the user's place is theirs: no keys, no moving it back.
             guard await field.selection() == old else { return .stopped("the caret moved", text: text) }
-            for chunk in LiveEdit.chunks(of: piece.typing) {
-                guard await field.type(chunk) else { return .stopped("another app came in front", text: text) }
+            for (n, chunk) in LiveEdit.chunks(of: piece.typing).enumerated() {
+                guard await field.type(chunk) else {
+                    // Nothing typed yet: don't leave the words selected for the user's next key to replace.
+                    if n == 0 { _ = await field.select(caret..<caret) }
+                    return .stopped("another app came in front", text: text)
+                }
             }
             let units = Array(text.utf16)
             text = String(decoding: units[..<piece.offset], as: UTF16.self) + piece.typing

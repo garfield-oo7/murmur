@@ -1,3 +1,4 @@
+import AppKit
 import AVFoundation
 import Foundation
 import MurmurCore
@@ -83,7 +84,19 @@ final class SpareRecognizers {
         }
     }
 
+    /// `defaults write io.github.garfield-oo7.Murmur preparesRecognizersAhead -bool YES`. Off: opening the
+    /// microphone takes longer than making the recognizers, so alone this saves nothing you can feel.
+    static var isOn: Bool { UserDefaults.standard.bool(forKey: "preparesRecognizersAhead") }
+
     private var spare: Spare?
+    private var sleepObserver: (any NSObjectProtocol)?
+
+    init() {
+        // The speech service may not survive sleep, and a pair made before it would fail at the next press.
+        sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.release() }
+        }
+    }
     private var building: Key?
     /// Incremented when the spare changes hands or is dropped, so a late failure or a finished
     /// build for something no longer wanted is ignored.

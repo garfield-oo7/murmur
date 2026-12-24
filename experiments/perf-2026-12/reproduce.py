@@ -53,9 +53,9 @@ if __name__ == "__main__":
     if "--timing" in sys.argv:
         STEPS.insert(-1, ("New timings", ["timing.py"]))
     if "--live" in sys.argv:
-        for engine in ("today", "voted"):
+        for engine in ("today", "new", "voted"):
             for length in ("--short", "--long"):
-                STEPS.insert(1, (f"Whole sessions, {engine}, {length[2:]}", ["app_eval.py", "live", "--engine", engine, length]))
+                STEPS.insert(1, (f"Whole sessions, {engine}, {length[2:]}", ["app_eval.py", "live", "--engine", engine, "--heldout", length]))
     failed = []
     with open(os.path.join(WORK, "reproduce.txt"), "w") as saved:
         for title, args in STEPS:
