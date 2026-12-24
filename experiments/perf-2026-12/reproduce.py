@@ -15,13 +15,17 @@ from common import HERE, RAW, WORK, os
 
 STEPS = [
     ("Baseline and finalists on every group, five audio shifts", ["heldout.py", "--again"]),
-    ("The engine as built (second look at held-out)", ["as_built.py"]),
+    ("The vote as built, short, 10-20 s and long, tune and held-out", ["as_built.py"]),
+    ("The vote inside the app against the harness (saved whole sessions)", ["app_vs_harness.py"]),
+    ("Every option on one scale", ["options.py"]),
+    ("How little voting is enough", ["simple_vote.py"]),
+    ("How much hearing nothing may count", ["silence_weight.py"]),
     ("guard.txt", ["guard_check.py"]),
     ("Error types and likely misreadings", ["misreadings.py"]),
     ("The live preview as third voter", ["preview_vote.py"]),
     ("The preview at release: finished, as it stands, left out", ["preview_guess.py"]),
     ("Word model from Murmur's own history", ["history_model.py"]),
-    ("Ordinals", ["ordinals.py"]),
+    ("Rejected: spelling out ordinals", ["ordinals.py"]),
     ("Best any picker could do", ["ceiling.py"]),
     ("Audio cut around the end of speech", ["tail_clips.py"]),
     ("Instant silence at release", ["tail_pad.py"]),
@@ -31,7 +35,7 @@ STEPS = [
     ("Delay budget from the logs", ["delay-logs/budget.py"]),
     ("Final edit sizes", ["delay-logs/edit_size.py"]),
     ("What is retyped at release", ["edit_plan.py"]),
-    ("Edits in T3 Code's message box (saved trials)", ["t3-typing/pieces_summary.py", "multi"]),
+    ("Edits in T3 Code's message box (saved trials)", ["t3-typing/pieces_summary.py", "final2"]),
     ("Timings", ["timing.py", "--report"]),
 ]
 
