@@ -73,6 +73,47 @@ public struct HistoryFile: Sendable {
         return data.split(separator: 0x0A).compactMap { try? Self.decoder.decode(HistoryEntry.self, from: $0) }
     }
 
+    /// Returns up to `limit` valid entries in reverse append order, newest first.
+    public func loadRecent(limit: Int) -> [HistoryEntry] {
+        guard limit > 0, let handle = try? FileHandle(forReadingFrom: url) else { return [] }
+        defer { try? handle.close() }
+        var entries: [HistoryEntry] = []
+        var line: [UInt8] = []
+
+        // Accumulate bytes backwards so even a long UTF-8 line can span any number of reads.
+        func finishLine() {
+            guard !line.isEmpty else { return }
+            if let entry = try? Self.decoder.decode(HistoryEntry.self, from: Data(line.reversed())) {
+                entries.append(entry)
+            }
+            line.removeAll(keepingCapacity: true)
+        }
+
+        do {
+            var offset = try handle.seekToEnd()
+            while offset > 0 {
+                let count = min(offset, 16 * 1024)
+                offset -= count
+                try handle.seek(toOffset: offset)
+                guard let chunk = try handle.read(upToCount: Int(count)), chunk.count == count else {
+                    return Array(load().suffix(limit).reversed())
+                }
+                for byte in chunk.reversed() {
+                    if byte == 0x0A {
+                        finishLine()
+                        if entries.count == limit { return entries }
+                    } else {
+                        line.append(byte)
+                    }
+                }
+            }
+            finishLine()
+            return entries
+        } catch {
+            return Array(load().suffix(limit).reversed())
+        }
+    }
+
     /// Drops entries older than `cutoff` (and unreadable lines), rewriting the file only
     /// if something was dropped. Returns the entries kept.
     @discardableResult

@@ -48,10 +48,11 @@ final class DictationHistory {
             let days = Self.retentionDays
             let file = self.file
             // After any queued write, so pruning can't drop it.
-            let entries = try writer.sync {
-                days > 0 ? try file.prune(olderThan: .now.addingTimeInterval(-Double(days) * 86_400)) : file.load()
+            recent = try writer.sync {
+                guard days > 0 else { return file.loadRecent(limit: Self.menuCount) }
+                let entries = try file.prune(olderThan: .now.addingTimeInterval(-Double(days) * 86_400))
+                return Array(entries.suffix(Self.menuCount).reversed())
             }
-            recent = Array(entries.suffix(Self.menuCount).reversed())
         } catch {
             Self.log.error("load failed: \(error, privacy: .public)")
         }
