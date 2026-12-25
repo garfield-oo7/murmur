@@ -32,6 +32,7 @@ DEFAULT_TUNING = os.path.expanduser("~/Library/Application Support/Murmur/Tuning
 LABEL = "io.github.garfield-oo7.Murmur.tune"
 PREFERENCES = os.path.expanduser("~/Library/Preferences/io.github.garfield-oo7.Murmur.plist")
 TARGET = 0.97
+MIN_MATCH_SCORE = 0.55
 CHUNK = 120
 CLAUDE_TIMEOUT = 20 * 60
 MAX_TRIES = 4
@@ -120,9 +121,11 @@ def vocabulary_lines(text):
 def vocabulary_terms(text):
     """Terms in file order, as Murmur reads them (the part before the first bar)."""
     out = []
+    seen = set()
     for line in vocabulary_lines(text):
         term = line.split("|")[0].strip()
-        if term and term not in out:
+        if term and term not in seen:
+            seen.add(term)
             out.append(term)
     return out
 
@@ -506,22 +509,46 @@ def align(dn, mn):
     return sum(b.size for b in blocks) / max(len(dn), 1), lo, hi
 
 
+def messages_since(msgs, start):
+    """Find the first eligible message in load_messages' sorted list. Python 3.9 lacks bisect's key."""
+    if not isinstance(msgs, list):
+        return (m for m in msgs if m["at"] >= start)
+    lo, hi = 0, len(msgs)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if msgs[mid]["at"] < start:
+            lo = mid + 1
+        else:
+            hi = mid
+    return (msgs[i] for i in range(lo, len(msgs)))
+
+
 def match(dictation, msgs):
     """The part of a sent message that came from this dictation: (span, score, env), or None."""
     dn = [norm_word(x) for x in (dictation.get("text") or "").split() if norm_word(x)]
     if len(dn) < 4:
         return None
     t = parse_time(dictation["date"])
+    end = t + dt.timedelta(hours=3)
+    counts = collections.Counter(dn)
     best = None
-    for m in msgs:
-        if m["at"] < t - dt.timedelta(seconds=5):
-            continue
-        if m["at"] > t + dt.timedelta(hours=3):
+    for m in messages_since(msgs, t - dt.timedelta(seconds=5)):
+        if m["at"] > end:
             break
+        if dn == m["n"]:
+            return " ".join(m["w"]), 1.0, m["env"]
+        if counts.keys().isdisjoint(m["n"]):
+            continue
+        # Matching blocks can use each occurrence at most once. Ties keep the earlier message.
+        bound = sum((counts & collections.Counter(m["n"])).values()) / len(dn)
+        if bound < MIN_MATCH_SCORE or (best and bound <= best[0][0]):
+            continue
         a = align(dn, m["n"])
-        if a and (best is None or a[0] > best[0][0]):
+        if a and a[0] >= MIN_MATCH_SCORE and (best is None or a[0] > best[0][0]):
             best = (a, m)
-    if not best or best[0][0] < 0.55:
+            if a[0] == 1:
+                break
+    if not best:
         return None
     (score, lo, hi), m = best
     return " ".join(m["w"][lo:hi]), round(score, 3), m["env"]

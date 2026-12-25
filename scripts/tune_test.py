@@ -277,6 +277,53 @@ class ScoreTests(unittest.TestCase):
         self.assertEqual(tune.word_errors("hello World", "Hello world"), (1, 2))
 
 
+class MatchTests(unittest.TestCase):
+    row = {"date": D1, "text": "send the draft today"}
+
+    def test_window_includes_both_endpoints(self):
+        for seconds, included in [(-6, False), (-5, True), (10800, True), (10801, False)]:
+            with self.subTest(seconds=seconds):
+                at = tune.parse_time(D1) + tune.dt.timedelta(seconds=seconds)
+                msg = tune.message(at.isoformat(), self.row["text"], "local")
+                expected = (self.row["text"], 1.0, "local") if included else None
+                self.assertEqual(tune.match(self.row, [msg]), expected)
+
+    def test_first_equal_score_wins(self):
+        msgs = [tune.message(D1, "Send the draft tomorrow.", "first"),
+                tune.message(D1, "edit the draft today", "second")]
+        self.assertEqual(tune.match(self.row, msgs), ("Send the draft tomorrow.", 0.75, "first"))
+
+    def test_only_round_the_winning_score(self):
+        words = [str(i) for i in range(2001)]
+        row = {"date": D1, "text": " ".join(words)}
+        msgs = [tune.message(D1, " ".join(words[:n]), str(n)) for n in (1200, 1201)]
+        self.assertEqual(tune.match(row, msgs), (" ".join(words[:1201]), 0.6, "1201"))
+
+    def test_perfect_score_stops_even_with_extra_words(self):
+        def messages():
+            yield tune.message(D1, "please send the draft today thanks", "first")
+            self.fail("read past a perfect match")
+
+        self.assertEqual(tune.match(self.row, messages()), (self.row["text"], 1.0, "first"))
+
+    def test_disjoint_words_and_short_dictations_do_not_match(self):
+        msg = tune.message(D1, "read my notes now", "local")
+        self.assertIsNone(tune.match(self.row, [msg]))
+        self.assertIsNone(tune.match({"date": D1, "text": "read my notes"}, [msg]))
+
+    def test_exact_threshold_with_repeated_words(self):
+        row = {"date": D1, "text": "word " * 20}
+        msgs = [tune.message(D1, "word " * n, str(n)) for n in (10, 11)]
+        self.assertIsNone(tune.match(row, msgs[:1]))
+        self.assertEqual(tune.match(row, msgs), ("word" + " word" * 10, 0.55, "11"))
+
+
+class VocabularyTests(unittest.TestCase):
+    def test_terms_keep_first_occurrence_and_case(self):
+        text = "Zed | z\n# ignored\nAlpha\nZed | other\n | empty\nzed\n Alpha | a\n"
+        self.assertEqual(tune.vocabulary_terms(text), ["Zed", "Alpha", "zed"])
+
+
 class StoreTests(Folder):
     def test_sync_twice_gives_the_same_store(self):
         paths, cfg = tune.tuning_paths(), tune.load_config(tune.tuning_paths())
