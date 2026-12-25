@@ -211,11 +211,9 @@ final class DictationSession {
         }
         if let preview, let previewAnalyzer {
             previewCollector = Task { [weak self] in
-                var transcript = LiveTranscript()
                 do {
                     for try await segment in TranscriptionEngine.results(of: preview) {
-                        transcript.add(segment)
-                        self?.guesses = transcript
+                        self?.guesses.add(segment)
                         self?.publish()
                     }
                 } catch {}

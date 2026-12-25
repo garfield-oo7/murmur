@@ -494,6 +494,80 @@ private let vocabulary = Vocabulary(text: """
         #expect(t.text(after: 1, following: "for December") == "open the file")
     }
 
+    @Test func aFinalRestoresOrderAfterAnEarlierGuessWasPromoted() {
+        var t = LiveTranscript()
+        let reversed = CMTimeRange(start: CMTime(value: 6, timescale: 3), duration: CMTime(value: -3, timescale: 3))
+        t.add(.init(range: reversed, text: "late ", isFinal: true))
+        t.add(segment(1, 2, "early "))
+        t.add(segment(3, 4, "guess"))
+        #expect(t.finals.map(\.text) == ["late ", "early "])
+        t.add(segment(4, 5, "last", final: true))
+        #expect(t.finals.map(\.text) == ["early ", "late ", "last"])
+    }
+
+    @Test func overlappingRevisionsPreserveDuplicateWordsAndEarlierSnapshots() {
+        var t = LiveTranscript()
+        t.add(segment(0, 1, "再 ", final: true))
+        t.add(segment(1, 2, "再 ", final: true))
+        t.add(segment(2, 3, "👩🏾‍🚀 ", final: true))
+        t.add(segment(3, 4, "cafe\u{301}"))
+        let previous = t
+        t.add(segment(0.5, 2, "नमस्ते ", words: [w("नमस्ते ", 1, 2)], final: true))
+        t.add(segment(3, 4, "café!", final: true))
+        #expect(t.text(after: 0, following: "") == "再 नमस्ते 👩🏾‍🚀 café!")
+        #expect(t.text(after: 2, following: "") == "👩🏾‍🚀 café!")
+        #expect(previous.text(after: 0, following: "").utf8.elementsEqual("再 再 👩🏾‍🚀 cafe\u{301}".utf8))
+        #expect(previous.text(after: 1, following: "") == "再 👩🏾‍🚀 café")
+    }
+
+    @Test func timedFinalsUseEveryWordEndEvenWhenTheCutMovesBack() {
+        var t = LiveTranscript()
+        t.add(segment(0, 1, "late first ", words: [w("late ", 3, 4), w("first ", 0, 1)], final: true))
+        t.add(segment(1, 2, "second ", words: [w("second ", 1, 2)], final: true))
+        t.add(segment(2, 3, "third", final: true))
+        #expect(t.text(after: 4, following: "") == "")
+        #expect(t.text(after: 3, following: "") == "late")
+        #expect(t.text(after: 1, following: "") == "late second third")
+        #expect(t.text(after: .nan, following: "") == "late first second third")
+    }
+
+    @Test func aMissingWordEndSurvivesLaterTimedFinals() {
+        var t = LiveTranscript()
+        t.add(segment(0, 1, "old ", words: [w("old ", 0, 1)], final: true))
+        t.add(segment(1, 2, "keep me ", words: [w("keep ", 1, .nan), w("me ", 1, 2)], final: true))
+        t.add(segment(2, 3, "next", words: [w("next", 2, 3)], final: true))
+        #expect(t.text(after: 3, following: "") == "keep")
+        #expect(t.text(after: .infinity, following: "") == "keep")
+    }
+
+    @Test func lateFinalReplacesAPromotedGuessWithoutLosingLaterWords() {
+        var t = LiveTranscript()
+        t.add(segment(0, 1, "old ", words: [w("old ", 0, 1)]))
+        t.add(segment(1, 2, "next ", words: [w("next ", 1, 2)]))
+        #expect(t.settled == "old ")
+        #expect(t.text(after: 1, following: "") == "next")
+        t.add(segment(1, 2, "next ", words: [w("next ", 1, 2)], final: true))
+        t.add(segment(2, 3, "last", words: [w("last", 2.5, 3)]))
+        t.add(segment(0, 1, "new ", words: [w("new ", 2, 3)], final: true))
+        #expect(t.finals.map(\.text) == ["new ", "next "])
+        #expect(t.pending?.text == "last")
+        #expect(t.settledThrough == 2)
+        #expect(t.text == "new next last")
+        #expect(t.text(after: 2, following: "") == "new last")
+        #expect(t.text(after: 2, following: "new") == "last")
+        #expect(t.text(after: 2, following: "new last") == "new last")
+    }
+
+    @Test func equalStartsReplaceOnlyWhatTheRangeCovers() {
+        var t = LiveTranscript()
+        t.add(segment(0, 1, "start ", final: true))
+        t.add(segment(0, 0, "point ", final: true))
+        #expect(t.settled == "start point ")
+        t.add(segment(0, 1, "revised", final: true))
+        #expect(t.settled == "revised")
+        #expect(t.text(after: 0, following: "") == "revised")
+    }
+
     @Test func missingTimesNeverCrash() {
         var t = LiveTranscript()
         t.add(segment(0, 1, "Hello there", words: [w("Hello ", .nan, .nan), w("there", 0.5, .infinity)], final: true))
