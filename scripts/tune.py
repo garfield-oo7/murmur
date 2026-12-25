@@ -11,6 +11,7 @@ Private data lives in ~/Library/Application Support/Murmur/Tuning (or $MURMUR_TU
 folder holds the user's Vocabulary.txt and Murmur's History.jsonl. Python 3.9, standard library only.
 """
 import argparse
+import bisect
 import collections
 from contextlib import contextmanager
 import datetime as dt
@@ -32,6 +33,9 @@ DEFAULT_TUNING = os.path.expanduser("~/Library/Application Support/Murmur/Tuning
 LABEL = "io.github.garfield-oo7.Murmur.tune"
 PREFERENCES = os.path.expanduser("~/Library/Preferences/io.github.garfield-oo7.Murmur.plist")
 TARGET = 0.97
+MIN_MATCH_SCORE = 0.55
+MATCH_LEAD = dt.timedelta(seconds=5)
+MATCH_LAG = dt.timedelta(hours=3)
 CHUNK = 120
 CLAUDE_TIMEOUT = 20 * 60
 MAX_TRIES = 4
@@ -120,9 +124,11 @@ def vocabulary_lines(text):
 def vocabulary_terms(text):
     """Terms in file order, as Murmur reads them (the part before the first bar)."""
     out = []
+    seen = set()
     for line in vocabulary_lines(text):
         term = line.split("|")[0].strip()
-        if term and term not in out:
+        if term and term not in seen:
+            seen.add(term)
             out.append(term)
     return out
 
@@ -388,20 +394,50 @@ def align(dn, mn):
 
 def match(dictation, msgs):
     """The part of a sent message that came from this dictation: (span, score, env), or None."""
+    return _match(dictation, msgs, None)
+
+
+def _match(dictation, msgs, times):
+    """Only run_locked supplies the sorted timestamps from load_messages."""
     dn = [norm_word(x) for x in (dictation.get("text") or "").split() if norm_word(x)]
     if len(dn) < 4:
         return None
     t = parse_time(dictation["date"])
+    if times:
+        first = bisect.bisect_left(times, t - MATCH_LEAD)
+        candidates = (msgs[i] for i in range(first, len(msgs)))
+    else:
+        candidates = (m for m in msgs if m["at"] >= t - MATCH_LEAD)
+
+    counts = collections.Counter(dn)
+    unique = set(counts) if len(counts) == len(dn) else None
     best = None
-    for m in msgs:
-        if m["at"] < t - dt.timedelta(seconds=5):
-            continue
-        if m["at"] > t + dt.timedelta(hours=3):
+    for m in candidates:
+        if m["at"] > t + MATCH_LAG:
             break
-        a = align(dn, m["n"])
-        if a and (best is None or a[0] > best[0][0]):
+        mn = m["n"]
+        # Public iterators still advance through the cutoff after a perfect score.
+        if best and best[0][0] == 1:
+            continue
+        if dn == mn:
+            a = (1.0, 0, len(mn))
+        else:
+            # Each matching block consumes occurrences that no other block can use.
+            if unique:
+                overlap = len(unique.intersection(mn))
+            elif counts.keys().isdisjoint(mn):
+                continue
+            else:
+                overlap = sum((counts & collections.Counter(mn)).values())
+            bound = overlap / len(dn)
+            if bound < MIN_MATCH_SCORE or (best and bound <= best[0][0]):
+                continue
+            a = align(dn, mn)
+        if a and a[0] >= MIN_MATCH_SCORE and (best is None or a[0] > best[0][0]):
             best = (a, m)
-    if not best or best[0][0] < 0.55:
+            if times is not None and a[0] == 1:
+                break
+    if not best:
         return None
     (score, lo, hi), m = best
     return " ".join(m["w"][lo:hi]), round(score, 3), m["env"]
@@ -900,9 +936,10 @@ def run_locked(paths, dry_run, log):
             to_match.append(d)
     unreachable = []
     if to_match:
-        msgs, unreachable = load_messages(cfg, parse_time(to_match[0]["date"]) - dt.timedelta(seconds=5))
+        msgs, unreachable = load_messages(cfg, parse_time(to_match[0]["date"]) - MATCH_LEAD)
+        times = [m["at"] for m in msgs]
         for d in to_match:
-            m = match(d, msgs)
+            m = _match(d, msgs, times)
             if m and (not d.get("sent") or m[1] > d.get("sent_score", 0)):
                 d["sent"], d["sent_score"], d["sent_env"] = m
                 if d["date"] <= through:
