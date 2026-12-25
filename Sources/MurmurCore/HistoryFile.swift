@@ -73,6 +73,66 @@ public struct HistoryFile: Sendable {
         return data.split(separator: 0x0A).compactMap { try? Self.decoder.decode(HistoryEntry.self, from: $0) }
     }
 
+    /// Returns up to `limit` valid entries in reverse append order, newest first.
+    public func loadRecent(limit: Int) -> [HistoryEntry] {
+        guard limit > 0 else { return [] }
+        do {
+            let handle = try FileHandle(forReadingFrom: url)
+            defer { try? handle.close() }
+            var start = stat()
+            guard fstat(handle.fileDescriptor, &start) == 0 else { throw CocoaError(.fileReadUnknown) }
+            let entries = try readRecent(from: handle, size: start.st_size, limit: limit)
+
+            // A replacement or an in-place edit can invalidate a multi-read result.
+            var end = stat()
+            guard stat(url.path, &end) == 0,
+                  start.st_dev == end.st_dev, start.st_ino == end.st_ino, start.st_size == end.st_size,
+                  start.st_mtimespec.tv_sec == end.st_mtimespec.tv_sec,
+                  start.st_mtimespec.tv_nsec == end.st_mtimespec.tv_nsec,
+                  start.st_ctimespec.tv_sec == end.st_ctimespec.tv_sec,
+                  start.st_ctimespec.tv_nsec == end.st_ctimespec.tv_nsec else {
+                throw CocoaError(.fileReadUnknown)
+            }
+            return entries
+        } catch {
+            return Array(load().suffix(limit).reversed())
+        }
+    }
+
+    private func readRecent(from handle: FileHandle, size: Int64, limit: Int) throws -> [HistoryEntry] {
+        var entries: [HistoryEntry] = []
+        var line: [UInt8] = []
+
+        // Accumulate bytes backwards so even a long UTF-8 line can span any number of reads.
+        func finishLine() {
+            guard !line.isEmpty else { return }
+            if let entry = try? Self.decoder.decode(HistoryEntry.self, from: Data(line.reversed())) {
+                entries.append(entry)
+            }
+            line.removeAll(keepingCapacity: true)
+        }
+
+        var offset = size
+        while offset > 0 {
+            let count = min(offset, 16 * 1024)
+            offset -= count
+            try handle.seek(toOffset: UInt64(offset))
+            guard let chunk = try handle.read(upToCount: Int(count)), chunk.count == count else {
+                throw CocoaError(.fileReadUnknown)
+            }
+            for byte in chunk.reversed() {
+                if byte == 0x0A {
+                    finishLine()
+                    if entries.count == limit { return entries }
+                } else {
+                    line.append(byte)
+                }
+            }
+        }
+        finishLine()
+        return entries
+    }
+
     /// Drops entries older than `cutoff` (and unreadable lines), rewriting the file only
     /// if something was dropped. Returns the entries kept.
     @discardableResult

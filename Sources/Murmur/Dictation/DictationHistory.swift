@@ -44,9 +44,11 @@ final class DictationHistory {
     func load() {
         do {
             let days = Self.retentionDays
-            let entries = days > 0
-                ? try file.prune(olderThan: .now.addingTimeInterval(-Double(days) * 86_400))
-                : file.load()
+            guard days > 0 else {
+                recent = file.loadRecent(limit: Self.menuCount)
+                return
+            }
+            let entries = try file.prune(olderThan: .now.addingTimeInterval(-Double(days) * 86_400))
             recent = Array(entries.suffix(Self.menuCount).reversed())
         } catch {
             Self.log.error("load failed: \(error, privacy: .public)")
