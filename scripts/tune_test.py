@@ -256,6 +256,90 @@ class ScoreTests(unittest.TestCase):
         self.assertEqual(tune.word_errors("hello World", "Hello world"), (1, 2))
 
 
+class MatchTests(unittest.TestCase):
+    row = {"date": D1, "text": "send the draft today"}
+
+    def test_window_includes_both_endpoints(self):
+        for seconds, included in [(-6, False), (-5, True), (10800, True), (10801, False)]:
+            with self.subTest(seconds=seconds):
+                at = tune.parse_time(D1) + tune.dt.timedelta(seconds=seconds)
+                msg = tune.message(at.isoformat(), self.row["text"], "local")
+                expected = (self.row["text"], 1.0, "local") if included else None
+                self.assertEqual(tune.match(self.row, [msg]), expected)
+
+    def test_first_equal_score_wins(self):
+        msgs = [tune.message(D1, "Send the draft tomorrow.", "first"),
+                tune.message(D1, "edit the draft today", "second")]
+        self.assertEqual(tune.match(self.row, msgs), ("Send the draft tomorrow.", 0.75, "first"))
+
+    def test_only_round_the_winning_score(self):
+        words = [str(i) for i in range(2001)]
+        row = {"date": D1, "text": " ".join(words)}
+        msgs = [tune.message(D1, " ".join(words[:n]), str(n)) for n in (1200, 1201)]
+        self.assertEqual(tune.match(row, msgs), (" ".join(words[:1201]), 0.6, "1201"))
+
+    def test_unsorted_input_skips_stale_messages_and_stops_at_first_future_message(self):
+        hit = tune.message(D1, self.row["text"], "first")
+        stale = tune.message("2026-01-05T09:59:54Z", self.row["text"], "old")
+        miss = tune.message(D1, "unrelated", "local")
+        future = tune.message(D3, "later", "local")
+        for sequence in (list, iter):
+            self.assertIsNone(tune.match(self.row, sequence([miss, miss, stale])))
+            self.assertEqual(tune.match(self.row, sequence([hit, stale])), (self.row["text"], 1.0, "first"))
+            self.assertIsNone(tune.match(self.row, sequence([future, hit])))
+
+    def test_perfect_span_keeps_first_duplicate_and_consumes_iterator_through_cutoff(self):
+        first = tune.message(D1, "please SEND the draft today! thanks", "first")
+        second = tune.message(D1, self.row["text"], "second")
+        stream = iter([first, second, tune.message(D3, "later", "local"), second])
+        self.assertEqual(tune.match(self.row, stream), ("SEND the draft today!", 1.0, "first"))
+        self.assertEqual(list(stream), [second])
+
+    def test_perfect_match_preserves_later_input_errors(self):
+        hit = tune.message(D1, self.row["text"], "first")
+
+        def broken():
+            yield hit
+            raise RuntimeError("iterator failed")
+
+        with self.assertRaises(RuntimeError):
+            tune.match(self.row, broken())
+        with self.assertRaises(KeyError):
+            tune.match(self.row, [hit, hit, {}])
+
+    def test_extreme_dates_only_compute_bounds_when_needed(self):
+        late = dict(self.row, date="9999-12-31T23:00:00Z")
+        early = dict(self.row, date="0001-01-01T00:00:01Z")
+        old = tune.message(D1, self.row["text"], "old")
+        for sequence in (list, iter):
+            self.assertIsNone(tune.match(late, sequence([])))
+            self.assertIsNone(tune.match(late, sequence([old])))
+            self.assertIsNone(tune.match(early, sequence([])))
+        with self.assertRaises(ValueError):
+            tune.match(dict(self.row, date="invalid"), [])
+
+    def test_overlap_alone_does_not_match_reversed_words(self):
+        msg = tune.message(D1, "today draft the send", "local")
+        self.assertIsNone(tune.match(self.row, [msg]))
+
+    def test_disjoint_words_and_short_dictations_do_not_match(self):
+        msg = tune.message(D1, "read my notes now", "local")
+        self.assertIsNone(tune.match(self.row, [msg]))
+        self.assertIsNone(tune.match({"date": D1, "text": "read my notes"}, [msg]))
+
+    def test_exact_threshold_with_repeated_words(self):
+        row = {"date": D1, "text": "word " * 20}
+        msgs = [tune.message(D1, "word " * n, str(n)) for n in (10, 11)]
+        self.assertIsNone(tune.match(row, msgs[:1]))
+        self.assertEqual(tune.match(row, msgs), ("word" + " word" * 10, 0.55, "11"))
+
+
+class VocabularyTests(unittest.TestCase):
+    def test_terms_keep_first_occurrence_and_case(self):
+        text = "Zed | z\n# ignored\nAlpha\nZed | other\n | empty\nzed\n Alpha | a\n"
+        self.assertEqual(tune.vocabulary_terms(text), ["Zed", "Alpha", "zed"])
+
+
 class StoreTests(Folder):
     def test_sync_twice_gives_the_same_store(self):
         paths, cfg = tune.tuning_paths(), tune.load_config(tune.tuning_paths())
@@ -268,6 +352,17 @@ class StoreTests(Folder):
 
 
 class RunTests(Folder):
+    def test_sorted_messages_include_first_lower_bound_duplicate_and_skip_stale_tail(self):
+        history = [HISTORY[0], dict(HISTORY[0], date="9999-12-31T23:00:00Z")]
+        self.write(os.path.join(os.path.dirname(self.vocabulary), "History.jsonl"),
+                   "".join(json.dumps(row) + "\n" for row in history))
+        msgs = [tune.message("2026-01-05T09:59:55Z", HISTORY[0]["text"], env) for env in ("first", "second")]
+        with mock.patch.object(tune, "load_messages", return_value=(msgs, [])):
+            self.assertEqual(self.run_tune(False), 0)
+        first, late = self.jsonl("dictations.jsonl")
+        self.assertEqual(first["sent_env"], "first")
+        self.assertNotIn("sent", late)
+
     def test_dry_run_writes_no_state_and_prints_its_preview(self):
         root = Path(self.vocabulary).parent
         def snapshot():
