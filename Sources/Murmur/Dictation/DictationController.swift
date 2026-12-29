@@ -433,7 +433,7 @@ final class DictationController {
                 self.reset()
                 return
             }
-            self.logTimings(session.timings, held: held)
+            self.logTimings(session.timings, held: held, engine: session.finalEngine)
             if self.interruptedDuringFinish || self.isSuspended {
                 if !text.isEmpty {
                     self.lastTranscript = text
@@ -696,9 +696,10 @@ final class DictationController {
         pill.failed(available: text)
     }
 
-    private func logTimings(_ t: DictationSession.Timings, held: Duration) {
+    private func logTimings(_ t: DictationSession.Timings, held: Duration, engine: TranscriptionEngine.Kind) {
         Self.log.notice("""
             dictation: held \(ms(held), privacy: .public), source \(t.source, privacy: .public), \
+            engine \(engine.rawValue, privacy: .public), fallback \(t.localModelUsed == false, privacy: .public), \
             capture start \(ms(t.captureStart), privacy: .public), prepare \(ms(t.prepare), privacy: .public), \
             press→first audio \(t.pressToFirstAudio.map(ms) ?? "–", privacy: .public), \
             press→first text \(t.pressToFirstLiveText.map(ms) ?? "–", privacy: .public), \

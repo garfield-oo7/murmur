@@ -16,6 +16,8 @@ These interactions follow [Granola’s voice typing workflow](https://docs.grano
 
 **Apple Speech** is the default. **Apple Dictation** can use recognition hints, and **Apple Speech · Three passes** combines local Apple recognizers with a tie-breaker from saved writing. The two optional English models use Apple Speech while you talk. Cohere or Parakeet then rechecks the audio on release.
 
+All three options run on this Mac without a subscription, API key or per-minute transcription fee. [Apple’s speech recognizer](https://developer.apple.com/videos/play/wwdc2025/277/) is part of macOS. The publishers list [Cohere Nano under Apache 2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano/tree/main) and [Parakeet Ultra under CC BY 4.0](https://huggingface.co/moondream/parakeet-ultra). The separate weekly vocabulary tuner uses your Claude account and can incur charges.
+
 Build the helper with the app from the Murmur checkout.
 
 ```sh
