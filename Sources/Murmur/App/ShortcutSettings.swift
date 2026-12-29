@@ -20,6 +20,17 @@ struct ShortcutSettings: View {
                 }
             }
             .disabled(!hotkey.isEnabled)
+            HStack(spacing: 12) {
+                Text("For fn / Globe, set its action to Do Nothing in System Settings → Keyboard and turn off other apps’ fn shortcuts.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if hotkey.shortcut != .globe {
+                    Button("Use fn / Globe") {
+                        if AXIsProcessTrusted() { apply(.globe, to: .hold) }
+                        else { message = "Allow Accessibility to use fn / Globe." }
+                    }
+                    .disabled(!hotkey.isEnabled || recording != nil)
+                }
+            }
             HStack {
                 if !hotkey.isEnabled {
                     Text("Shortcuts are paused during meetings.").foregroundStyle(.secondary)

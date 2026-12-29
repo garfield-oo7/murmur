@@ -4,6 +4,37 @@ import Testing
 @testable import MurmurKit
 
 @MainActor struct ShortcutTests {
+    @Test func globeIsOptInAndLimitedToHoldToTalk() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let encoded = try JSONEncoder().encode(Shortcut.globe)
+        for command in ShortcutCommand.allCases where command != .hold {
+            defaults.set(encoded, forKey: command.key)
+            #expect(!Shortcut.globe.allowed(for: command))
+        }
+        let normal = HotkeyManager(defaults: defaults)
+        #expect(normal.shortcut == .default)
+        for command in ShortcutCommand.allCases where command != .hold {
+            #expect(normal.binding(for: command) == nil)
+        }
+        defaults.set(encoded, forKey: ShortcutCommand.hold.key)
+        let optedIn = HotkeyManager(defaults: defaults)
+        #expect(optedIn.shortcut == .globe)
+        #expect(optedIn.displayName == "fn / Globe")
+        #expect(!Shortcut(keyCode: UInt32(kVK_Function), flags: .option).allowed(for: .hold))
+    }
+
+    @Test func onlyAStandaloneGlobePressStartsDictation() {
+        let fn = UInt16(kVK_Function)
+        #expect(HotkeyManager.globeEvent(keyCode: fn, flags: [.function, .capsLock]) == .press)
+        #expect(HotkeyManager.globeEvent(keyCode: fn, flags: [.function, .command]) == nil)
+        #expect(HotkeyManager.globeEvent(keyCode: UInt16(kVK_Shift), flags: [.function, .shift]) == nil)
+        #expect(HotkeyManager.globeEvent(keyCode: UInt16(kVK_LeftArrow), flags: .function) == nil)
+        #expect(HotkeyManager.globeEvent(keyCode: fn, flags: .option) == .release)
+        #expect(HotkeyManager.globeEvent(keyCode: fn, flags: []) == .release)
+    }
+
     @Test func protectEditingAndSwitchingApps() {
         for code in [kVK_ANSI_C, kVK_ANSI_V, kVK_ANSI_A, kVK_ANSI_X, kVK_ANSI_Z] {
             for flags: NSEvent.ModifierFlags in [.command, .control, [.command, .shift]] {

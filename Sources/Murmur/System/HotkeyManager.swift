@@ -8,6 +8,7 @@ struct Shortcut: Codable, Equatable {
     var modifiers: UInt32
 
     static let `default` = Shortcut(keyCode: UInt32(kVK_ANSI_D), modifiers: UInt32(optionKey))
+    static let globe = Shortcut(keyCode: UInt32(kVK_Function), modifiers: 0)
 
     var displayName: String {
         var s = ""
@@ -22,6 +23,7 @@ struct Shortcut: Codable, Equatable {
     /// non-character keys.
     static func keyName(_ keyCode: UInt32) -> String {
         switch Int(keyCode) {
+        case kVK_Function: return "fn / Globe"
         case kVK_Space: return "Space"
         case kVK_Return: return "↩"
         case kVK_Tab: return "⇥"
@@ -49,6 +51,8 @@ struct Shortcut: Codable, Equatable {
     static func isFunctionKey(_ keyCode: Int) -> Bool { fKeys[keyCode] != nil }
 
     var restriction: String? {
+        if self == .globe { return nil }
+        if keyCode == kVK_Function { return "Use fn on its own for Hold to talk." }
         let code = Int(keyCode)
         let flags = eventFlags.subtracting(.maskShift)
         if flags.isEmpty && !Self.isFunctionKey(code) { return "Include ⌃, ⌥ or ⌘, or use an F-key." }
@@ -65,6 +69,10 @@ struct Shortcut: Codable, Equatable {
             }
         }
         return nil
+    }
+
+    func allowed(for command: ShortcutCommand) -> Bool {
+        restriction == nil && (self != .globe || command == .hold)
     }
 
     /// The modifiers as event flags, for checking which keys are still held.
@@ -116,7 +124,7 @@ enum ShortcutCommand: UInt32, CaseIterable {
     }
 }
 
-/// Global hold-to-talk hotkey via Carbon `RegisterEventHotKey`, which needs no
+/// Global key combinations via Carbon `RegisterEventHotKey`, which needs no
 /// permission. Verified on macOS 27 in M2: Option-only combos fire, with both pressed
 /// and released events.
 @Observable
@@ -145,6 +153,7 @@ final class HotkeyManager {
     @ObservationIgnored var onPaste: ((CGEventFlags) -> Void)?
     @ObservationIgnored var onHistory: (() -> Void)?
     @ObservationIgnored private var registered: [ShortcutCommand: EventHotKeyRef] = [:]
+    @ObservationIgnored private var globeMonitors: [Any] = []
     @ObservationIgnored private var pressedCommands: Set<ShortcutCommand> = []
     @ObservationIgnored private var cancelRefs: [EventHotKeyRef] = []
     @ObservationIgnored private var handlerRef: EventHandlerRef?
@@ -168,7 +177,7 @@ final class HotkeyManager {
         for command in ShortcutCommand.allCases {
             if let data = defaults.data(forKey: command.key),
                let saved = try? JSONDecoder().decode(Shortcut.self, from: data),
-               saved.restriction == nil, !bindings.values.contains(saved) {
+               saved.allowed(for: command), !bindings.values.contains(saved) {
                 bindings[command] = saved
             } else {
                 bindings[command] = command.initial
@@ -181,6 +190,16 @@ final class HotkeyManager {
         installHandlerIfNeeded()
         guard handlerRef != nil else { return }
         for (command, key) in bindings where registered[command] == nil && command != .cancel {
+            if key == .globe {
+                if listenForGlobe() {
+                    registrationStatus = noErr
+                    unavailable.remove(.hold)
+                } else {
+                    registrationStatus = OSStatus(eventNotHandledErr)
+                    unavailable.insert(.hold)
+                }
+                continue
+            }
             let id = EventHotKeyID(signature: Self.signature, id: command.rawValue)
             var ref: EventHotKeyRef?
             let status = RegisterEventHotKey(key.keyCode, key.modifiers, id, GetApplicationEventTarget(), 0, &ref)
@@ -196,11 +215,38 @@ final class HotkeyManager {
         }
     }
 
+    // Fn is a modifier. Observe only changes to modifiers, without consuming macOS key events.
+    static func globeEvent(keyCode: UInt16, flags: NSEvent.ModifierFlags) -> TalkGesture.Event? {
+        guard keyCode == kVK_Function else { return nil }
+        guard flags.contains(.function) else { return .release }
+        return flags.intersection([.control, .option, .command, .shift]).isEmpty ? .press : nil
+    }
+
+    private func listenForGlobe() -> Bool {
+        guard globeMonitors.isEmpty else { return true }
+        guard AXIsProcessTrusted() else { return false }
+        let handle: (NSEvent) -> Void = { [weak self] event in
+            guard let self, self.isEnabled, !self.recordingShortcut, self.shortcut == .globe,
+                  let action = Self.globeEvent(keyCode: event.keyCode, flags: event.modifierFlags) else { return }
+            self.send(action)
+        }
+        guard let global = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged, handler: handle) else { return false }
+        guard let local = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged, handler: { event in
+            handle(event)
+            return event
+        }) else {
+            NSEvent.removeMonitor(global)
+            return false
+        }
+        globeMonitors = [global, local]
+        return true
+    }
+
     /// Switches to a new shortcut. Returns false (keeping the old one) if it can't be
     /// registered, e.g. because another app already owns it.
     @discardableResult
     func change(to new: Shortcut?, for command: ShortcutCommand = .hold) -> Bool {
-        guard isEnabled, !gesture.recording, new != nil || command != .hold, new?.restriction == nil,
+        guard isEnabled, !gesture.recording, new?.allowed(for: command) ?? (command != .hold),
               !bindings.contains(where: { $0.key != command && $0.value == new }) else { return false }
         if let new, command == .cancel {
             let id = EventHotKeyID(signature: Self.signature, id: Self.cancelID)
@@ -214,7 +260,7 @@ final class HotkeyManager {
         unregisterMain()
         bindings[command] = new
         register()
-        guard command == .cancel || new == nil || registered[command] != nil else {
+        guard command == .cancel || new == nil || (command == .hold ? isRegistered : registered[command] != nil) else {
             bindings[command] = old
             unavailable.remove(command)
             register()
@@ -249,7 +295,8 @@ final class HotkeyManager {
             }
         }
         for (key, hotkeyID) in keys {
-            for modifiers in Set([0, shortcut.modifiers]) {
+            let held = shortcut == .globe ? UInt32(kEventKeyModifierFnMask) : shortcut.modifiers
+            for modifiers in Set([0, held]) {
                 var ref: EventHotKeyRef?
                 let id = EventHotKeyID(signature: Self.signature, id: hotkeyID)
                 if RegisterEventHotKey(UInt32(key), modifiers, id, GetApplicationEventTarget(), 0, &ref) == noErr, let ref {
@@ -284,6 +331,8 @@ final class HotkeyManager {
     isolated deinit { stop() }
 
     private func unregisterMain() {
+        globeMonitors.forEach { NSEvent.removeMonitor($0) }
+        globeMonitors.removeAll()
         for key in registered.values { UnregisterEventHotKey(key) }
         registered.removeAll()
         pressedCommands.removeAll()
@@ -328,13 +377,18 @@ final class HotkeyManager {
     private func startReleaseWatchdog() {
         releaseWatchdog?.cancel()
         let keyCode = CGKeyCode(shortcut.keyCode)
-        var sawDown = CGEventSource.keyState(.combinedSessionState, key: keyCode)
+        let globe = shortcut == .globe
+        func isDown() -> Bool {
+            globe ? CGEventSource.flagsState(.combinedSessionState).contains(.maskSecondaryFn)
+                  : CGEventSource.keyState(.combinedSessionState, key: keyCode)
+        }
+        var sawDown = globe || isDown()
         var consecutiveUp = 0
         releaseWatchdog = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(150))
                 guard let self, !Task.isCancelled, self.gesture.keyDown else { return }
-                if CGEventSource.keyState(.combinedSessionState, key: keyCode) {
+                if isDown() {
                     sawDown = true
                     consecutiveUp = 0
                 } else {

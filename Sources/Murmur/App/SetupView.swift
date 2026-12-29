@@ -51,6 +51,9 @@ struct SetupView: View {
         }
         .padding(24)
         .frame(width: 460)
+        .onChange(of: permissions.accessibility) {
+            if permissions.accessibility && !model.hotkey.isRegistered { model.hotkey.register() }
+        }
         .task {
             await model.speechModel.refresh()
             // Accessibility has no change notification; poll while the window is open.
