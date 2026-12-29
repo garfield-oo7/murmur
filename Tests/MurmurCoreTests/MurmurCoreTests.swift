@@ -270,7 +270,7 @@ private let vocabulary = Vocabulary(text: """
         }
         #expect(file.loadRecent(limit: -1).isEmpty)
         #expect(file.loadRecent(limit: 2).map(\.text) == ["15", "14"])
-        for limit in [0, 1, 10, 15, 20] {
+        for limit in [0, 1, 10, 15, 20, Int.max] {
             #expect(file.loadRecent(limit: limit) == Array(file.load().suffix(limit).reversed()))
         }
     }
@@ -279,22 +279,24 @@ private let vocabulary = Vocabulary(text: """
         let file = makeFile()
         defer { try? FileManager.default.removeItem(at: file.url.deletingLastPathComponent()) }
         let first = HistoryEntry(date: Date(timeIntervalSince1970: 1_000), heard: "a", text: "a", outcome: .inserted)
-        let last = HistoryEntry(date: Date(timeIntervalSince1970: 2_000), heard: "b", text: "b", outcome: .failed)
+        let last = HistoryEntry(date: first.date, heard: "b", text: "b", outcome: .failed)
         try file.append(first)
         try file.append(last)
         var data = try Data(contentsOf: file.url)
         let newline = try #require(data.firstIndex(of: 0x0A))
         data.insert(contentsOf: "\nnot json\n\n{}".utf8, at: newline)
-        data.append(contentsOf: "\ninvalid\n{\"partial\":".utf8)
+        data.append(Data(repeating: 0xff, count: 32_768))
+        data.append(contentsOf: "\r\ninvalid\n{\"partial\":".utf8)
         try data.write(to: file.url)
         #expect(file.loadRecent(limit: 2) == [last, first])
         #expect(file.loadRecent(limit: 1) == Array(file.load().suffix(1).reversed()))
+        #expect(try Data(contentsOf: file.url) == data)
     }
 
     @Test func recentReadsLongUnicodeLineWithoutFinalNewline() throws {
         let file = makeFile()
         defer { try? FileManager.default.removeItem(at: file.url.deletingLastPathComponent()) }
-        let text = String(repeating: "🎙", count: 32_768)
+        let text = "a\u{2028}b\u{2029}c\u{0085}" + String(repeating: "🎙", count: 32_768)
         try file.append(HistoryEntry(heard: "first", text: "first", outcome: .inserted))
         try file.append(HistoryEntry(heard: "long", text: text, outcome: .notInserted))
         var data = try Data(contentsOf: file.url)
@@ -319,15 +321,19 @@ private let vocabulary = Vocabulary(text: """
         defer { try? FileManager.default.removeItem(at: file.url.deletingLastPathComponent()) }
         let old = HistoryEntry(date: Date(timeIntervalSince1970: 1_000), heard: "a", text: "a", outcome: .inserted)
         let new = HistoryEntry(date: Date(timeIntervalSince1970: 5_000), heard: "b", text: "b", outcome: .failed)
+        let cutoff = Date(timeIntervalSince1970: 3_000)
+        let boundary = HistoryEntry(date: cutoff, heard: "c", text: "c", outcome: .inserted)
+        try file.append(new)
         try file.append(old)
         let handle = try FileHandle(forWritingTo: file.url)
         try handle.seekToEnd()
         try handle.write(contentsOf: Data("not json\n".utf8))
         try handle.close()
-        try file.append(new)
-        #expect(file.load() == [old, new])
-        #expect(try file.prune(olderThan: Date(timeIntervalSince1970: 3_000)) == [new])
-        #expect(file.load() == [new])
+        try file.append(boundary)
+        #expect(file.load() == [new, old, boundary])
+        #expect(try file.prune(olderThan: cutoff) == [new, boundary])
+        #expect(file.load() == [new, boundary])
+        #expect(try Data(contentsOf: file.url).split(separator: 0x0A).count == 2)
         try file.clear()
         #expect(file.load().isEmpty)
     }
