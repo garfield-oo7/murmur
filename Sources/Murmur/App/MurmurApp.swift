@@ -65,6 +65,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = AppModel()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        model.hotkey.register()
         if !model.permissions.allGranted { model.showSetup() }
         model.status.start()
         if !CommandLine.arguments.contains("--test-dictation") { model.launchAtLogin.enableOnFirstLaunch() }

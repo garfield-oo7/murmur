@@ -18,9 +18,9 @@ final class AppModel {
     @ObservationIgnored private var settingsWindow: NSWindow?
     @ObservationIgnored private var historyWindow: NSWindow?
 
-    init(embedded: Bool = false) {
+    init(embedded: Bool = false, history: DictationHistory = DictationHistory()) {
         self.embedded = embedded
-        dictation = DictationController(embedded: embedded)
+        dictation = DictationController(embedded: embedded, history: history)
         hotkey.onPress = { [dictation, weak hotkey] in dictation.keyDown(holding: hotkey?.shortcut.eventFlags ?? []) }
         hotkey.onRelease = { [dictation] in dictation.keyUp() }
         hotkey.onCancel = { [dictation] in dictation.cancel() }
@@ -36,7 +36,6 @@ final class AppModel {
             case .noMicrophone, .microphoneStuck: break
             }
         }
-        if !embedded { hotkey.register() }
     }
 
     func shutDown() {

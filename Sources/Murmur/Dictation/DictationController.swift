@@ -371,7 +371,13 @@ final class DictationController {
             }
             let text: String
             do {
-                text = try await session.finish()
+                let recognized = try await session.finish()
+                let destination = NSWorkspace.shared.frontmostApplication
+                if destination?.processIdentifier == app?.processIdentifier {
+                    text = WritingPreferences.apply(recognized, bundleID: app?.bundleIdentifier, live: typer != nil)
+                } else {
+                    text = recognized
+                }
             } catch {
                 Self.log.error("finish failed: \(error, privacy: .public)")
                 record("", .failed, error.localizedDescription)

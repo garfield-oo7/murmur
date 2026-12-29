@@ -306,7 +306,7 @@ enum TextInserter {
     /// Checks the field, then types the text in chunks, checking before each later chunk
     /// that the field checked still has focus and secure input is off. Returns the text typed.
     private static func type(_ text: String, evidence: Evidence) async throws -> String {
-        let target = try await checkedField(for: text, evidence: evidence)
+        let target = try await checkedField(for: LiveEdit.typeable(text), evidence: evidence)
         let pid = target.pid
         let source = makePrivateSource()
         var typed = 0

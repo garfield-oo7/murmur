@@ -9,14 +9,14 @@ struct SetupView: View {
         VStack(alignment: .leading, spacing: 20) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Set Up Murmur").font(.title2.bold())
-                Text("Hold \(model.hotkey.displayName) anywhere, speak, and let go to type what you said.")
+                Text("Hold \(model.hotkey.displayName) to speak. Release to type, or double-tap for hands-free dictation.")
                     .foregroundStyle(.secondary)
             }
 
             SetupRow(
                 icon: "mic",
                 title: "Microphone",
-                detail: "Hears you only while you hold the hotkey.",
+                detail: "Listens while you dictate. Press Esc to cancel.",
                 isDone: permissions.microphoneGranted
             ) {
                 Button(permissions.microphone == .notDetermined ? "Allow" : "Open Settings") {

@@ -30,7 +30,7 @@ struct MenuContent: View {
         let recent = dictation.history.recent.filter { !$0.text.isEmpty }
         if !recent.isEmpty {
             Menu("Recent Dictations") {
-                ForEach(recent) { entry in
+                ForEach(Array(recent.enumerated()), id: \.offset) { _, entry in
                     Button(Self.menuTitle(entry.text)) { Self.copy(entry.text) }
                     if let app = entry.app {
                         Text("\(app), \(entry.date.formatted(.relative(presentation: .named)))")

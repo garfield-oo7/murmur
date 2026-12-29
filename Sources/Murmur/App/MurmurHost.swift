@@ -91,7 +91,7 @@ public final class MurmurHost {
 
     public var settingsContent: AnyView {
         guard let model else { return inactiveView }
-        return AnyView(SettingsView(model: model).defaultAppStorage(MurmurPreferences.shared))
+        return AnyView(SettingsView(model: model, inline: true).defaultAppStorage(MurmurPreferences.shared))
     }
 
     private var inactiveView: AnyView {
