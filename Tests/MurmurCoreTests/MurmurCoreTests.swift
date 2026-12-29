@@ -554,6 +554,32 @@ private let vocabulary = Vocabulary(text: """
         #expect(t.text(after: 1, following: "for December") == "open the file")
     }
 
+    @Test func aFinalRestoresOrderAfterAnEarlierGuessWasPromoted() {
+        var t = LiveTranscript()
+        let reversed = CMTimeRange(start: CMTime(value: 6, timescale: 3), duration: CMTime(value: -3, timescale: 3))
+        t.add(.init(range: reversed, text: "late ", isFinal: true))
+        t.add(segment(1, 2, "early "))
+        t.add(segment(3, 4, "guess"))
+        #expect(t.finals.map(\.text) == ["late ", "early "])
+        t.add(segment(4, 5, "last", final: true))
+        #expect(t.finals.map(\.text) == ["early ", "late ", "last"])
+    }
+
+    @Test func overlappingRevisionsPreserveDuplicateWordsAndEarlierSnapshots() {
+        var t = LiveTranscript()
+        t.add(segment(0, 1, "再 ", final: true))
+        t.add(segment(1, 2, "再 ", final: true))
+        t.add(segment(2, 3, "👩🏾‍🚀 ", final: true))
+        t.add(segment(3, 4, "cafe\u{301}"))
+        let previous = t
+        t.add(segment(0.5, 2, "नमस्ते ", words: [w("नमस्ते ", 1, 2)], final: true))
+        t.add(segment(3, 4, "café!", final: true))
+        #expect(t.text(after: 0, following: "") == "再 नमस्ते 👩🏾‍🚀 café!")
+        #expect(t.text(after: 2, following: "") == "👩🏾‍🚀 café!")
+        #expect(previous.text(after: 0, following: "").utf8.elementsEqual("再 再 👩🏾‍🚀 cafe\u{301}".utf8))
+        #expect(previous.text(after: 1, following: "") == "再 👩🏾‍🚀 café")
+    }
+
     @Test func timedFinalsUseEveryWordEndEvenWhenTheCutMovesBack() {
         var t = LiveTranscript()
         t.add(segment(0, 1, "late first ", words: [w("late ", 3, 4), w("first ", 0, 1)], final: true))
