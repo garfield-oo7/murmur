@@ -22,5 +22,7 @@ let package = Package(
             ]
         ),
         .testTarget(name: "MurmurCoreTests", dependencies: ["MurmurCore"]),
+        // The microphone's bookkeeping, with fakes: no test may open or start an audio engine.
+        .testTarget(name: "MurmurTests", dependencies: ["Murmur"]),
     ]
 )

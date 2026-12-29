@@ -42,11 +42,14 @@ final class DictationController {
     @ObservationIgnored let recognizer = PersistentRecognizer()
     /// The next dictation's recognizers, made while idle.
     @ObservationIgnored let spares = SpareRecognizers()
+    /// The next dictation's microphone, opened while idle but not started.
+    @ObservationIgnored let spareMicrophone = SpareMicrophone()
     @ObservationIgnored let pill: FlowPill
     let history = DictationHistory()
 
     init() {
         pill = FlowPill(meter: meter)
+        spareMicrophone.onInvalidated = { [weak self] in Task { await self?.prepareSpare() } }
     }
 
     private struct PendingPress {
@@ -238,7 +241,8 @@ final class DictationController {
         pill.listening()
 
         refreshWordModel()
-        let session = DictationSession(pressedAt: pressedAt, recognizer: recognizer, spares: spares, wordModel: wordModel,
+        let session = DictationSession(pressedAt: pressedAt, recognizer: recognizer, spares: spares, spareMicrophone: spareMicrophone,
+                                       wordModel: wordModel,
                                        meter: meter, testAudio: testAudio)
         self.session = session
         evidence = TextInserter.Evidence()
@@ -491,10 +495,25 @@ final class DictationController {
     /// at launch, when a dictation ends and when the engine changes. A press that comes first, or
     /// after a vocabulary or live-typing change, builds its own as before.
     func prepareSpare() async {
-        guard SpareRecognizers.isOn else { return spares.release() }
+        guard SpareRecognizers.isOn else {
+            spareMicrophone.release()
+            return spares.release()
+        }
         guard state == .idle else { return }
         let vocabulary = Vocabulary.load()
         await spares.prepare(.init(vocabulary: vocabulary, live: wantsLiveText), vocabulary: vocabulary)
+        // Not before the previous dictation's microphone is off; another may end while waiting.
+        var ended: Task<Void, Never>?
+        while let task = teardownTask, task != ended {
+            await task.value
+            ended = task
+        }
+        guard state == .idle else { return }
+        guard testAudio == nil, AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
+              let waiting = spares.waiting else { return spareMicrophone.release() }
+        // One that gets stuck is no reason to relaunch before the next dictation: at launch, that
+        // could repeat for ever with nobody there.
+        await spareMicrophone.prepare { EngineSource(module: waiting.module, format: waiting.format, meter: meter) }
     }
 
     private func reset() {

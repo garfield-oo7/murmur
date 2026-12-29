@@ -41,6 +41,7 @@ final class DictationSession {
     private let translatesHindi: Bool
     private let recognizer: PersistentRecognizer?
     private let spares: SpareRecognizers?
+    private let spareMicrophone: SpareMicrophone?
     private var run: PersistentRecognizer.Run?
     private var analyzer: SpeechAnalyzer?
     private var previewAnalyzer: SpeechAnalyzer?
@@ -75,7 +76,8 @@ final class DictationSession {
 
     init(pressedAt: ContinuousClock.Instant, engine: TranscriptionEngine.Kind = .current,
          vocabulary: Vocabulary = .load(), translatesHindi: Bool = UserDefaults.standard.bool(forKey: HindiTranslation.key),
-         recognizer: PersistentRecognizer? = nil, spares: SpareRecognizers? = nil, wordModel: WordModel? = nil,
+         recognizer: PersistentRecognizer? = nil, spares: SpareRecognizers? = nil, spareMicrophone: SpareMicrophone? = nil,
+         wordModel: WordModel? = nil,
          meter: LevelMeter? = nil, testAudio: URL? = nil) {
         self.pressedAt = pressedAt
         self.engineKind = engine
@@ -86,6 +88,7 @@ final class DictationSession {
         self.recognizer = recognizer
         self.spares = spares
         self.wordModel = wordModel
+        self.spareMicrophone = spareMicrophone
         self.meter = meter
         self.testAudio = testAudio
     }
@@ -400,6 +403,7 @@ final class DictationSession {
         await source?.stop()
         if engineKind == .voted {
             let text = try await finishVoting()
+            await source?.stopped()
             timings.releaseToText = ContinuousClock.now - released
             recordStats()
             show?(text, "")
@@ -436,6 +440,8 @@ final class DictationSession {
         } else {
             raw = try await finishAnalyzers()
         }
+        // Normally long over: finalizing takes longer than the hardware needs to stop.
+        await source?.stopped()
         heard = raw.text
         let translation = translatesHindi ? await HindiTranslation.translate(raw) : nil
         let text = vocabulary.canonicalize(translation ?? heard)
@@ -592,6 +598,7 @@ final class DictationSession {
         if let activeSource = source {
             source = nil
             await activeSource.stop()
+            await activeSource.stopped()
             recordStats(from: activeSource)
         }
         if let run, let recognizer {
@@ -629,6 +636,8 @@ final class DictationSession {
 
     private func startCapture(for module: any SpeechModule, format: AVAudioFormat? = nil) async throws -> any AudioSource {
         if let testAudio { return try await begin(FileSource(module: module, url: testAudio)) }
+        // Whatever is wrong with the one opened ahead, a fresh one gets its full chance.
+        if let ready = await spareMicrophone?.start({ try await begin($0) }) { return ready }
         do {
             return try await begin(EngineSource(module: module, format: format, meter: meter))
         } catch DictationError.microphoneStuck {

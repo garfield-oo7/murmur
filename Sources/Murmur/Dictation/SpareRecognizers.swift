@@ -84,9 +84,10 @@ final class SpareRecognizers {
         }
     }
 
-    /// `defaults write io.github.garfield-oo7.Murmur preparesRecognizersAhead -bool YES`. Off: opening the
-    /// microphone takes longer than making the recognizers, so alone this saves nothing you can feel.
-    static var isOn: Bool { UserDefaults.standard.bool(forKey: "preparesRecognizersAhead") }
+    /// Recognizers and microphone are both opened ahead, or neither: one without the other saves almost nothing.
+    /// `defaults write io.github.garfield-oo7.Murmur opensMicrophoneAhead -bool YES`. Off until it has been
+    /// tried on a real microphone; the sink node, which reads without the 100 ms tap, runs either way.
+    static var isOn: Bool { UserDefaults.standard.bool(forKey: "opensMicrophoneAhead") }
 
     private var spare: Spare?
     private var sleepObserver: (any NSObjectProtocol)?
@@ -124,6 +125,9 @@ final class SpareRecognizers {
         }
         if gen == generation { building = nil }
     }
+
+    /// The waiting spare's audio format and module, for opening the microphone ahead.
+    var waiting: (format: AVAudioFormat?, module: any SpeechModule)? { spare.map { ($0.format, $0.main) } }
 
     /// Hands over the spare if it was built for exactly `key`. The caller finishes or cancels it.
     func take(_ key: Key) -> Spare? {
