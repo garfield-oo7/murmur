@@ -361,7 +361,8 @@ GPT-6 Luna | GPT six Luna | GPT six lunar | GB six Luna | GPT six loaner
 GPT-6 Astra | GPT six Astra
 GLM | JLM | GRM
 GLM 5.3 | GLM 553 | GLM fiber three
-Opus 5.5 | Op. 5.5 | office 5.5
+Opus 5.5 | Op. 5.5 | office 5.5 | !Opus 5 fight
+Opus 5.6 | Op. 5.6 | ?Opus 56
 Fable 5.1 | favor 5.1
 xhigh | ?X high [agent reasoning opus high model max run] | ?ex high [agent reasoning opus high model max run]
 ElevenLabs | ?11 apps [api voice audio narration credits] | eleven labs [api voice credits key audio] | ?11 labs [api voice credits key audio] | 11 laps | 11 lab | 11 lap | ?11 episodes [api voice audio narration credits key]
@@ -401,9 +402,11 @@ CLAUDE.md | claw.md | clawed.md | cloud.md | clot.md
 dev box | ?staff box [Linux SSH Tailscale install server CLI] | ?stamp box [Linux SSH Tailscale install server CLI] | ?step box [Linux SSH Tailscale install server CLI] | !deaf box | !death box | !Dave box | ?stand box [Linux SSH Tailscale install server CLI] | deadbox
 Linux dev box | !limits deaf box | !next staff box | next dev box [SSH Tailscale install server CLI MacBook] | !next text dev box | Lennox death box
 Linux | Lennox
-waveform | !wave perform
+waveform | !wave perform | wheel form [microphone mic pill dictation recording audio voice screen display center centered UI] | wave form [microphone mic pill dictation recording audio voice screen display]
+Open Granola | !OpenCarola | open carola [Murmur dictation app apps integration transcription]
+Granola | granola [dictation transcription transcribe notetaker Murmur]
 above the pill form | above the bill form [text caption pill cursor textbox Murmur]
-pull request | board request [github repo merge branch pr number built] | !pole request | pool request [github repo merge branch pr number built] | poll request [github repo merge branch pr number built]
+pull request | board request [github repo merge branch pr number built git commit commits tests] | !pole request | pool request [github repo merge branch pr number built] | poll request [github repo merge branch pr number built]
 pull requests | board requests [github repo merge branch pr number built] | !pole requests | pool requests [github repo merge branch pr number built]
 720p | !720 P
 1080p | !1080 P
@@ -440,7 +443,7 @@ Wispr Flow | whisphr flow
 # SpeechTranscriber ignores recognition hints, so these fix its output afterwards.
 # Written from the tuning recordings and real dictations only, never the held-out ones.
 # ======================================================================
-GPT-6.3 Astra | GPD 6.3 Astra | GPD 6.3 Astral | GPED 613 Astronaut | GPD 613 Astronaut
+GPT-6.3 Astra | GPD 6.3 Astra | GPD 6.3 Astral | GPED 613 Astronaut | GPD 613 Astronaut | GP 6.3 Astra | GPED 613 Astra
 GPT-6.3 | GPD 6.3 | GPED 6.3 | GPD 613 | GPED 613
 GPT-6.2 Sol | UGPT 6.2 sold | GPD 6.2 sold | GPD 6.2 Sol | GPD 6.2 soul
 Fable 5.2 | fabled 5.2
@@ -483,6 +486,10 @@ subagents | !sub agents | subdisions | subvections | subvision
 sharpen skill | !sharpened skill | !sharpened scale
 inference engineering | !influence engineering
 GitHub | !KitHub
+first thing | !1st thing
+first draft | !1st draft
+first scene | !1st scene
+Balatro | Palato [agent joker jokers ante blind deck reroll]
 Postgres | postpress
 swarm | ?swamp [slash board thread agent agents T3]
 thread | ?threat [T3 subagent subagents Claude Codex Spotify]

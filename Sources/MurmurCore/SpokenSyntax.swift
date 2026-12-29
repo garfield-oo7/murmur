@@ -31,13 +31,33 @@ public enum SpokenSyntax {
     private static let spokenCommand = try! NSRegularExpression(
         pattern: #"(?i)\bslash[ \t]+("# + slashCommands.sorted().joined(separator: "|") + #")(?![\w/-])"#
     )
+    private static let openGitHub = try! NSRegularExpression(pattern: #"(?i)\b(open|visit) get up\b"#)
+    private static let waveformPosition = try! NSRegularExpression(
+        pattern: #"(?i)\bwheel form(?= (?:is |was )?(?:still )?on the (?:left|right)[ -](?:hand[ -])?side\b)"#
+    )
     private static let compressedCSV = try! NSRegularExpression(
         pattern: #"(?i)(?<!\S)([\w~./-]+(?:[ \t]+underscore[ \t]+[\w-]+)*)[ \t]+dot[ \t]+c[ \t]*s[ \t]*v[ \t]+dot[ \t]+g[ \t]*z\b"#
+    )
+    // Only join spoken separators inside a known hidden settings directory.
+    private static let settingsPath = try! NSRegularExpression(
+        pattern: #"(?i)(?<!\S)(?:~|tilde|tilda|tinder)\s*(?:/|slash\s+)\s*(?:\.|dot\s+)(claude|cloth?|codex|cursor|config)\s*(?:/|slash\s+)\s*([\w-]+)\s*(?:\.|dot\s+)(json|jason|jsonl|toml|yaml|yml|md)\b"#
     )
 
     public static func apply(_ text: String) -> String {
         let range = NSRange(text.startIndex..., in: text)
         var formatted = spokenCommand.stringByReplacingMatches(in: text, range: range, withTemplate: "/$1")
+        formatted = openGitHub.stringByReplacingMatches(in: formatted, range: NSRange(formatted.startIndex..., in: formatted),
+                                                        withTemplate: "$1 GitHub")
+        formatted = waveformPosition.stringByReplacingMatches(in: formatted, range: NSRange(formatted.startIndex..., in: formatted),
+                                                              withTemplate: "waveform")
+        let paths = formatted
+        for match in settingsPath.matches(in: paths, range: NSRange(paths.startIndex..., in: paths)).reversed() {
+            guard let folder = Range(match.range(at: 1), in: paths), let name = Range(match.range(at: 2), in: paths),
+                  let ext = Range(match.range(at: 3), in: paths), let full = Range(match.range, in: formatted) else { continue }
+            let directory = paths[folder].lowercased()
+            let normalized = directory == "cloth" || directory == "clot" ? "claude" : directory
+            formatted.replaceSubrange(full, with: "~/.\(normalized)/\(paths[name]).\(paths[ext])")
+        }
         // A slash or underscore identifies an existing path. A plain basename needs
         // an explicit file cue, so spelling out letters in prose stays untouched.
         let input = formatted

@@ -4,6 +4,42 @@ import Testing
 @testable import MurmurCore
 
 @Suite struct VocabularyFixesTests {
+    @Test(arguments: [
+        ("My wheel form was still on the left-hand side.", "My waveform was still on the left-hand side."),
+        ("Place a wheel form on the right side.", "Place a waveform on the right side."),
+        ("Center the wheel form while recording.", "Center the waveform while recording."),
+        ("Show the audio wave form.", "Show the audio waveform."),
+        ("Link OpenCarola to a calendar.", "Link Open Granola to a calendar."),
+        ("Connect OpenGranola to Murmur.", "Connect Open Granola to Murmur."),
+        ("Use granola for dictation.", "Use Granola for dictation."),
+        ("Have Opus 5 fight review the changes.", "Have Opus 5.5 review the changes."),
+        ("Have GP 6.3 Astra review it.", "Have GPT-6.3 Astra review it."),
+        ("Ask Op. 5.6 to help.", "Ask Opus 5.6 to help."),
+        ("Open get up in the browser.", "Open GitHub in the browser."),
+        ("Can you open get up in the browser?", "Can you open GitHub in the browser?"),
+        ("The 1st thing is to test the 1st draft.", "The first thing is to test the first draft."),
+        ("Check the board request and run the tests.", "Check the pull request and run the tests."),
+        ("Open Tinder/.cloth slash settings.json.", "Open ~/.claude/settings.json."),
+        ("Read tilde slash dot Claude slash settings dot JSON.", "Read ~/.claude/settings.json."),
+        ("Open Tilda/.Codex slash config.toml", "Open ~/.codex/config.toml"),
+    ])
+    func fixesRecurringSpeechErrors(heard: String, expected: String) throws {
+        let vocabulary = try Self.loadBundled()
+        #expect(vocabulary.canonicalize(heard) == expected)
+        #expect(vocabulary.canonicalize(expected) == expected)
+    }
+
+    @Test(arguments: [
+        "The wheel form fits this tire.", "Inspect the wheel form from the side.", "Get up and open the door.",
+        "Tomorrow we get up early.", "She wore a great get up.", "I like granola with fruit.",
+        "We submitted a board request for more funding.", "The 1st of June is a Monday.",
+        "Check it out, then pull the changes.", "The cloth is dirty.", "Open Tinder and check your messages.",
+        "Visit Carola before dinner.", "Take the 1st exit on the right.", "My file is named 1st.csv.",
+    ])
+    func doesNotChangeOrdinarySpeech(heard: String) throws {
+        #expect(try Self.loadBundled().canonicalize(heard) == heard)
+    }
+
     private static func loadBundled() throws -> Vocabulary {
         let url = URL(filePath: #filePath).deletingLastPathComponent()
             .appending(path: "../../Resources/Vocabulary.txt").standardized
