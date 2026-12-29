@@ -3,6 +3,7 @@ import Foundation
 import MurmurCore
 import ServiceManagement
 import Speech
+import Synchronization
 
 /// Developer and maintenance commands, run instead of the app:
 ///
@@ -20,7 +21,8 @@ enum CommandLineTool {
             run { try await transcribe(options) }
         case "--canonicalize":
             let options = parse(args.dropFirst())
-            guard options.files.isEmpty, !options.json, !options.translate, options.engine == nil else {
+            guard options.files.isEmpty, !options.json, !options.translate, options.engine == nil,
+                  !options.warm, !options.realtime, !options.captions, options.wordModel == nil else {
                 usageError("--canonicalize only accepts --user-vocabulary")
             }
             canonicalize(Vocabulary.load(userFile: options.userVocabulary))
@@ -36,7 +38,9 @@ enum CommandLineTool {
                                --canonicalize [--user-vocabulary FILE] | --status | --unregister-login-item]
                   --transcribe AUDIO...      print what Murmur would type for each audio file (the raw
                                              recognition goes to stderr as "heard: …")
-                    --engine MODE            use dictation, transcription or hinglish for this command only
+                    --engine MODE            use dictation, transcription, voted or hinglish for this command
+                    --word-model TEXT        use a local text file to break close votes with --engine voted
+                                             (voted always processes audio at speaking speed)
                     --translate              use hinglish and translate Hindi with installed language packs
                     --realtime               feed each file at speaking speed, like the mic. With dictation, report
                                              how long words take to appear (JSON: firstWordMs, medianLagMs); otherwise
@@ -144,16 +148,21 @@ enum CommandLineTool {
 
     /// Asks the running app the way another app would, and prints its answer.
     private static func printStatus() {
-        var reply: [AnyHashable: Any]?
+        let reply = Mutex<[String: String]?>(nil)
         let center = DistributedNotificationCenter.default()
         let token = center.addObserver(forName: StatusBroadcaster.statusName, object: nil, queue: nil) {
-            reply = $0.userInfo
+            if let status = $0.userInfo as? [String: String] {
+                reply.withLock { $0 = status }
+            }
         }
         center.postNotificationName(StatusBroadcaster.requestName, object: nil, userInfo: nil, deliverImmediately: true)
         let deadline = Date.now.addingTimeInterval(2)
-        while reply == nil, Date.now < deadline { RunLoop.current.run(until: .now.addingTimeInterval(0.05)) }
+        while reply.withLock({ $0 == nil }), Date.now < deadline {
+            RunLoop.current.run(until: .now.addingTimeInterval(0.05))
+        }
         center.removeObserver(token)
-        guard let reply, let data = try? JSONSerialization.data(withJSONObject: reply, options: [.prettyPrinted, .sortedKeys]) else {
+        guard let status = reply.withLock({ $0 }),
+              let data = try? JSONSerialization.data(withJSONObject: status, options: [.prettyPrinted, .sortedKeys]) else {
             FileHandle.standardError.write(Data("Murmur isn't running.\n".utf8))
             exit(1)
         }
@@ -167,6 +176,7 @@ enum CommandLineTool {
         let vocabulary = Vocabulary.load(userFile: options.userVocabulary)
         let kind = options.engine ?? (options.translate ? .mixed : TranscriptionEngine.Kind.current)
         if options.translate && kind != .mixed { usageError("--translate requires --engine hinglish") }
+        if options.wordModel != nil && kind != .voted { usageError("--word-model requires --engine voted") }
         let live = options.realtime || kind == .voted
         if live { await reserveInstalledModels(kind) }
         let spares = SpareRecognizers()

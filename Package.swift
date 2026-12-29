@@ -21,7 +21,8 @@ let package = Package(
                 .enableUpcomingFeature("InferIsolatedConformances"),
             ]
         ),
-        .testTarget(name: "MurmurCoreTests", dependencies: ["MurmurCore"]),
+        .testTarget(name: "MurmurCoreTests", dependencies: ["MurmurCore"],
+                    exclude: ["EverydaySpeech.txt", "VoteCases.json"]),
         // The microphone's bookkeeping, with fakes: no test may open or start an audio engine.
         .testTarget(name: "MurmurTests", dependencies: ["Murmur"]),
     ]

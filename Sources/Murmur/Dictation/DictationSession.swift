@@ -59,7 +59,7 @@ final class DictationSession {
     /// The preview recognizer's latest guesses. The caption shows them only for audio after
     /// `confirmed.through`.
     private var guesses = LiveTranscript()
-    /// `.voted` only: what the primary recognizer heard, with each word's confidence.
+    /// Primary transcript, including word confidence when the engine votes.
     private var lead = LiveTranscript()
     private let wordModel: WordModel?
     /// Without a preview: the primary recognizer's own guess after `confirmed`.
@@ -264,13 +264,12 @@ final class DictationSession {
             try await hinglishAnalyzer.start(inputSequence: source.pipe.makeMirrorStream())
         } else {
             collector = Task { [weak self] in
-                var transcript = LiveTranscript()
                 for try await segment in spare?.results ?? TranscriptionEngine.results(of: module) {
-                    transcript.add(segment)
-                    self?.lead = transcript
-                    self?.publish(primary: transcript, showingItsGuess: primaryGuesses)
+                    guard let self else { break }
+                    self.lead.add(segment)
+                    self.publish(primary: self.lead, showingItsGuess: primaryGuesses)
                 }
-                return Recognition(transcript.text)
+                return Recognition(self?.lead.text ?? "")
             }
         }
         if let opinion, let opinionAnalyzer {
@@ -488,7 +487,7 @@ final class DictationSession {
             return self.guesses
         }
         var failure: (any Error)?
-        do { heard = try await finishAnalyzers().text } catch { failure = error }
+        do { _ = try await finishAnalyzers() } catch { failure = error }
         // The others are all there is if the primary one failed, so they get as long as it would have.
         let deadline = ContinuousClock.now + (failure == nil ? Self.opinionLimit : Self.finalizeLimit)
         func votes(_ work: Task<LiveTranscript, any Error>, _ analyzer: SpeechAnalyzer?, _ name: String) async -> [PassVote.Word] {
@@ -506,8 +505,8 @@ final class DictationSession {
             Self.log.error("primary recognizer failed (\(failure, privacy: .public)); using the other opinions")
         }
         let started = ContinuousClock.now
-        let voted = PassVote.combine(passes, weights: [1, 0.9, 0.6], model: wordModel, typed: vocabulary.canonicalize)
-        let text = vocabulary.canonicalize(voted)
+        heard = PassVote.combine(passes, weights: [1, 0.9, 0.6], model: wordModel, typed: vocabulary.canonicalize)
+        let text = vocabulary.canonicalize(heard)
         timings.vote = ContinuousClock.now - started
         return text
     }

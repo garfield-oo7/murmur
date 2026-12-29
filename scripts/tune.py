@@ -137,7 +137,7 @@ def rule_term(line):
     return line.split("|")[0].strip()
 
 
-HINTLESS_ENGINES = frozenset({"speech", "mixed"})
+HINTLESS_ENGINES = frozenset({"speech", "mixed", "voted"})
 
 
 def recognition_engine(prefs_path=None):
@@ -146,7 +146,7 @@ def recognition_engine(prefs_path=None):
     try:
         with open(prefs_path or PREFERENCES, "rb") as f:
             val = plistlib.load(f).get("recognitionEngine")
-            if val in ("dictation", "speech", "mixed"):
+            if val == "dictation" or val in HINTLESS_ENGINES:
                 engine = val
     except (OSError, plistlib.InvalidFileException):
         pass

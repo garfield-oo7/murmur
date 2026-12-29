@@ -543,8 +543,21 @@ class EngineAndDedupeTests(Folder):
             fp_dict_b = tune.fingerprint(cfg, recs, "TermA\nTermB\n", "")
             self.assertNotEqual(fp_dict_a, fp_dict_b)
 
-    def test_gate_skips_audio_retranscription_on_hint_changes_under_speech_and_mixed(self):
-        for engine, expect_retranscribe in (("speech", False), ("mixed", False), ("dictation", True)):
+    def test_voting_has_its_own_audio_cache_and_ignores_recognition_hints(self):
+        paths = tune.tuning_paths()
+        cfg, recs = tune.load_config(paths), tune.recordings(paths)
+
+        def key(engine, terms):
+            prefs = self.write_prefs(engine, {"recognitionEngine": engine})
+            with mock.patch.object(tune, "PREFERENCES", prefs):
+                return tune.fingerprint(cfg, recs, terms, "")
+
+        voted = key("voted", "NewTerm")
+        self.assertNotEqual(voted, key("speech", "NewTerm"))
+        self.assertEqual(voted, key("voted", "OtherTerm"))
+
+    def test_gate_skips_audio_retranscription_on_hint_changes_under_hintless_engines(self):
+        for engine, expect_retranscribe in (("speech", False), ("mixed", False), ("voted", False), ("dictation", True)):
             with self.subTest(engine=engine):
                 prefs = self.write_prefs(engine, {"recognitionEngine": engine})
                 with mock.patch.object(tune, "PREFERENCES", prefs), \
