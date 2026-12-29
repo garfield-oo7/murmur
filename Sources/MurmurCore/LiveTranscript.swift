@@ -50,12 +50,57 @@ public struct LiveTranscript: Sendable {
     public private(set) var finals: [Segment] = []
     public private(set) var pending: Segment?
 
+    // An unknown end blocks skipping its prefix, but later finals can still expire individually.
+    private var finalEnds: [(segment: Double, prefix: Double)] = []
+    private var needsSort = false
+
+    private mutating func indexFinals() {
+        for segment in finals.dropFirst(finalEnds.count) {
+            var end = -Double.infinity
+            if segment.words.isEmpty {
+                let rangeEnd = segment.range.end
+                end = rangeEnd.isNumeric ? rangeEnd.seconds : .infinity
+                if !end.isFinite { end = .infinity }
+            } else {
+                for word in segment.words {
+                    guard word.end.isFinite else {
+                        end = .infinity
+                        break
+                    }
+                    end = max(end, word.end)
+                }
+            }
+            finalEnds.append((end, max(finalEnds.last?.prefix ?? -.infinity, end)))
+        }
+    }
+
+    private func expiredFinalCount(at t: Double) -> Int {
+        var low = 0, high = finalEnds.count
+        while low < high {
+            let mid = (low + high) / 2
+            let end = finalEnds[mid].prefix
+            if end.isFinite, end <= t { low = mid + 1 }
+            else { high = mid }
+        }
+        return low
+    }
+
     public mutating func add(_ segment: Segment) {
         if segment.isFinal {
-            // Replaces a guess promoted below for the same audio.
-            finals.removeAll { $0.range.start >= segment.range.start && $0.range.start < segment.range.end }
-            finals.append(segment)
-            finals.sort { $0.range.start < $1.range.start }
+            let canAppend = finals.last.map {
+                !needsSort && $0.range.start < segment.range.start && $0.range.end <= segment.range.start
+            } ?? true
+            if canAppend {
+                finals.append(segment)
+            } else {
+                // Replaces a guess promoted below for the same audio.
+                finals.removeAll { $0.range.start >= segment.range.start && $0.range.start < segment.range.end }
+                finals.append(segment)
+                finals.sort { $0.range.start < $1.range.start }
+                finalEnds.removeAll(keepingCapacity: true)
+                needsSort = false
+            }
+            indexFinals()
             if let pending, pending.range.start < segment.range.end { self.pending = nil }
         } else {
             // A late guess for audio that has already settled.
@@ -64,7 +109,9 @@ public struct LiveTranscript: Sendable {
             // previous one ended means that one was settled without being marked so.
             if var pending, segment.range.start >= pending.range.end {
                 pending.isFinal = true
+                if let last = finals.last, pending.range.start < last.range.start { needsSort = true }
                 finals.append(pending)
+                indexFinals()
             }
             pending = segment
         }
@@ -94,7 +141,11 @@ public struct LiveTranscript: Sendable {
             soonAfter += part.soonAfter
             text = LiveCaption.join(text, piece)
         }
-        for segment in finals { append(segment) }
+        for i in expiredFinalCount(at: t)..<finals.count {
+            let end = finalEnds[i].segment
+            if end.isFinite, end <= t { continue }
+            append(finals[i])
+        }
         if let pending { append(pending) }
         guard !text.isEmpty else { return "" }
 
