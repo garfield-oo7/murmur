@@ -1,12 +1,10 @@
 # Murmur
 
-On-device voice dictation for macOS 27. Hold **Option+D**, speak, and release: your words are typed wherever the text cursor is, in any app.
+Hold **Option+D**, speak, and release to paste in the focused Mac app. Double-tap the shortcut for hands-free dictation. A waveform at the bottom center of the display shows when the microphone is live.
 
-- Uses Apple's on-device speech models (`SpeechAnalyzer` + `SpeechTranscriber`, or `DictationTranscriber` in Settings), so audio never leaves your Mac
-- Hold-to-talk with a pill just above the text box whose bars react to your voice
-- Inserts text into any app (paste with clipboard restore, falling back to the Accessibility API and typed keystrokes)
+Murmur recognizes speech on the Mac. It uses Apple Speech by default and can run a second English pass with Cohere Transcribe Nano or Parakeet Ultra. Voice typing keeps audio in memory. The optional [weekly tune](#weekly-tune) can send saved text to Claude.
 
-**Status:** early development.
+[Choosing a model, measuring accuracy and embedding voice typing in Open Granola](docs/voice-typing.md)
 
 ## Requirements
 - macOS 27, Apple silicon
@@ -19,7 +17,7 @@ git clone git@github.com:garfield-oo7/murmur.git && cd murmur
 scripts/install.sh
 ```
 
-This builds a release binary with SwiftPM, wraps it in `Murmur.app`, signs it and installs it to `~/Applications/Murmur.app`, then launches it. Run it again to update. Options: `--debug`, `--no-open`.
+The install script builds and signs `~/Applications/Murmur.app` and launches it. Run the script again to update. Use `--debug` for a debug build or `--no-open` to leave the app closed. Add `--with-local-models` to build the optional speech helper. [Model files](docs/voice-typing.md#optional-english-models) are separate.
 
 Murmur lives in the menu bar (no Dock icon). On first launch a setup window asks for **Microphone** and **Accessibility** access and downloads the English speech model.
 
@@ -36,25 +34,18 @@ It quits Murmur, removes the login item, the app, its settings, your vocabulary 
 
 ## Using Murmur
 
-- **Hold ⌥D** (Option+D) in any app. Start speaking after the soft *tink*: that's when the mic is live.
-- **Let go** to finish. The text is typed where your text cursor is, and a *pop* confirms it. The last dictation also stays in Murmur's menu (🎙 in the menu bar) with **Copy Last Dictation**.
-- Murmur pastes through the clipboard and puts back what you had copied. The dictation is marked as temporary, so clipboard managers that follow the nspasteboard.org convention skip it. If an app doesn't like pasting, switch **Insert text by** in Settings.
-- Password fields (and Terminal with Secure Keyboard Entry) block typed input on purpose. Murmur then leaves the text in its menu.
-- While you hold the shortcut, a small **waveform pill** just above the text box shows Murmur is listening. It moves up as the box grows. With no text box, or one that fills the screen, it sits at the bottom center. Its bars follow your voice, then shimmer while the text is produced. It never takes focus from your app.
-- **Type words as you speak** (on by default, in Settings): while you hold the shortcut, Murmur types what it hears into the focused text field about half a second behind your voice, so the field wraps and grows as if you were typing. Words that are still a guess are typed too and fixed in place as the recognizer settles them. When you let go, Murmur turns the words into the final text (vocabulary fixes included), as long as the same field still has focus with the text cursor right after its words. If focus has moved, Murmur stops typing and leaves the words where they are; the final text is in its menu. Murmur never types a line break while you speak, so it can't send a message. With the setting off, nothing is typed until you let go and the text goes in at once, as set by **Insert text by**.
-
-  Murmur checks the focused field through the Accessibility API before the first word, and checks before every later change that the same field has focus and secure input is off. It types nothing into a password field. Electron apps like T3 Code and Slack only share their text fields after Murmur turns on their accessibility support, which costs the app some memory and CPU while it runs.
-- **⌫ (Delete)** while holding starts over: what you've said so far is thrown away (and deleted from the field), and after the *tink* you continue from scratch without letting go.
-- **Esc** while holding cancels (the pill shakes) and deletes the words Murmur typed. A very short tap does nothing.
-- **Vocabulary:** Murmur knows about 240 names taken from real dictations (projects, coding agents, models, dev stack, Balatro) from `Resources/Vocabulary.txt`, and spells them exactly: "tail scale" → Tailscale, "touch desk" → TouchDeck, "soul 6.1" → Sol 6.1. The list is built from the dictation history, so add a term once it shows up there. Add your own with **Settings → Edit My Vocabulary…** (same format; the changes apply after your next dictation).
-- **Paths and commands:** say "tilde slash dot claude slash settings dot json" for `~/.claude/settings.json`, or "slash model" for `/model`.
-- **Context-aware fixes:** phrases that are real English ("clots on it") are only corrected to a term (Claude Sonnet) when the sentence is technical, i.e. it has a path, a `/command` or a known name.
-- **History:** every dictation is saved on your Mac in `~/Library/Application Support/Murmur/History.jsonl`, one JSON line each: time, app, what the recognizer heard, what was typed, and how long it took. The menu's **Recent Dictations** shows the last 10 (click to copy). Settings lets you turn it off, choose how long to keep it (default 30 days), show it in Finder or clear it. Cancelled dictations (Esc) aren't saved. Comparing `heard` with `text` is a quick way to find words for your vocabulary.
-- Murmur **opens at login** (turn it off in Settings, or in System Settings → General → Login Items).
-- **Microphone** in the menu: switch mics without opening Settings. Pick **System Default** to follow the input chosen in Control Center, System Settings or another app like TouchDeck.
-- **Settings…** lets you change the shortcut, microphone, recognition, text insertion, sounds, and waveform. Automatic microphone selection prefers a wired headset, then the built-in mic. It skips AirPods so they stay out of call mode.
-- Under **Recognition**, choose **Transcription** (default), **Dictation** for vocabulary hints, or **English + Hinglish** for English, Hindi, and mixed speech. Murmur uses nearby words to choose between the two recognizers and writes Hindi in Latin script. The words typed as you speak follow that same choice once both recognizers have settled a stretch; only the newest words come from a faster English-only guess.
-- With **English + Hinglish**, turn on **Type Hindi as English** to translate detected Hindi on this Mac before vocabulary fixes. It starts off. If the Hindi or English translation pack is missing or translation fails, Murmur keeps the original words. History keeps the original transcript and the text you typed.
+- **Hold ⌥D** and speak after the start sound. Release to insert. **Esc** cancels. **Delete** starts over while you hold the key.
+- **Double-tap ⌥D** or press **Space** while holding it to go hands-free. Press the shortcut again or choose Finish on the waveform. Recording stops after 20 minutes.
+- **Settings → Voice typing → Shortcuts** changes the hold key, including an optional fn / Globe button, and adds keys for hands-free, paste last, history, or cancel. When using fn, set its action to Do Nothing in macOS Keyboard settings and disable conflicting shortcuts in other apps.
+- **Voice typing → Insert text** defaults to **On release**. The finished text goes in once. **As I speak** shows editable interim words in the destination. If the caret or focus moves, Murmur stops editing. Interim words may remain. It avoids inserting line breaks during live typing. A saved choice survives updates.
+- Paste restores your clipboard when safe. Choose **Type characters** or **Accessibility API** for apps that need another method. Password fields and Secure Keyboard Entry can block insertion. Use **Copy** on the waveform, or **Copy Last Dictation** or **Paste Last Dictation** in the menu when you are ready.
+- **Waveform** previews the meter and adjusts sensitivity. Choose **Bottom center**, **Screen center** or **Above text field**. The last option follows the field when macOS can find it.
+- **Speech models** chooses the recognizer. **English + Hinglish** supports Hindi and mixed speech. Its optional **Type Hindi as English** uses installed language packs and keeps the original words if translation is unavailable.
+- **Writing → Add Term…** saves a name and optional mishearing. **Open Vocabulary File** gives you [more control](#vocabulary-format). You can say “tilde slash dot claude slash settings dot json” for `~/.claude/settings.json` or “slash model” for `/model`.
+- **Writing** also controls hesitation cleanup and styles for email, work chat, personal messages and other apps. Structured can turn spoken ordinals into a numbered list. Use On release and Paste or Accessibility API for line breaks.
+- **Try dictation** scores a short reading without typing into an app or saving it in history. **Dictation History…** in the menu lets you search, copy and check saved text against what you meant to say.
+- **History** defaults to 30 days of text and timing in `~/Library/Application Support/Murmur/History.jsonl`. Choose how long to keep it, clear it or turn it off. Canceled dictations stay out of history.
+- **Microphone** in the menu changes the input. Automatic prefers a wired headset and then the built-in mic. System default follows the macOS input selection. You can change sounds and login behavior under Voice typing.
 
 ## Weekly tune
 
@@ -115,11 +106,11 @@ Single English words in the list (like "Linear") never rewrite ordinary speech. 
 
 ```sh
 swift build                    # debug build
-swift test                     # MurmurCore tests: vocabulary, spoken syntax, live transcript, history file
+swift test                     # language, history, audio ordering, shortcuts and embedding
 scripts/install.sh --debug     # run the real app (permissions need the signed bundle)
 
 # What would Murmur type for this audio? Uses the same recognizer and vocabulary.
-say -o /tmp/sample.wav --data-format=LEI16@16000 "open tilde slash dot claude"
+say -o /tmp/sample.wav --file-format=WAVE --data-format=LEI16@16000 "open tilde slash dot claude"
 ~/Applications/Murmur.app/Contents/MacOS/Murmur --transcribe /tmp/sample.wav
 # Use both recognizers. Add --translate for on-device Hindi to English translation.
 ~/Applications/Murmur.app/Contents/MacOS/Murmur --transcribe --engine hinglish --translate --json /tmp/sample.wav
@@ -141,16 +132,13 @@ scripts/mic-hang-test.sh
 /usr/bin/log stream --info --predicate 'subsystem == "io.github.garfield-oo7.Murmur"'
 ```
 
-`--transcribe` uses the same 100 or fewer short recognition hints as both live dictation paths. User terms take priority. All vocabulary rules still apply to the recognized text.
+Apple Dictation accepts up to 100 short vocabulary hints, with user terms first. Every recognizer uses the vocabulary to correct its output. See the [benchmark instructions](docs/voice-typing.md#benchmark-on-your-own-recordings) to replay labeled audio at speaking speed.
 
 ## Repo layout
-- `Package.swift`: SwiftPM package (no Xcode project)
-- `Sources/Murmur/`: the menu bar app
-  - `App/`: entry point, menu, settings, setup window, command-line options
-  - `Dictation/`: mic capture, the speech recognizer and the hold-to-talk session
-  - `Pill/`: the waveform pill
-  - `System/`: hotkey, permissions, text insertion and live typing, login item, speech model
-- `Sources/MurmurCore/`: vocabulary, spoken-syntax rules, live-transcript merging and the history file format (pure Swift, unit-tested)
-- `Tests/MurmurCoreTests/`: tests for MurmurCore
-- `Resources/`: `Info.plist`, entitlements and the bundled `Vocabulary.txt`
-- `scripts/`: `install.sh`, `uninstall.sh`, `make-dev-cert.sh`, `tune.py` (weekly tune) and its tests
+
+- `Package.swift` builds the executable in `Sources/MurmurLauncher/` and the `MurmurKit` library in `Sources/Murmur/`.
+- `Sources/Murmur/App/` contains setup, settings, history, the embedding API and the command-line entry point.
+- `Sources/Murmur/Dictation/` handles audio and recognizers. `Pill/` draws the waveform. `System/` handles permissions, keyboard shortcuts and insertion.
+- `Sources/MurmurCore/` contains vocabulary, spoken syntax, writing styles, word comparison, live transcripts and history storage.
+- `Tools/LocalSpeech/` builds the optional offline Core ML helper separately.
+- `Tests/` contains Swift tests. `scripts/` includes installation, local benchmarking and weekly tuning. `Resources/` holds app metadata and the bundled vocabulary.

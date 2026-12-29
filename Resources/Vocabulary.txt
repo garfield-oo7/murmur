@@ -28,7 +28,7 @@
 #   # comment
 #
 # Your own additions go in ~/Library/Application Support/Murmur/Vocabulary.txt
-# (Settings → Edit My Vocabulary…), same format. This file ships with the app.
+# (Settings → Writing → Open Vocabulary File), same format. This file ships with the app.
 
 # ======================================================================
 # Most used: projects, agents and models
