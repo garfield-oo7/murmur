@@ -524,7 +524,8 @@ final class DictationController {
             app: app?.localizedName, bundleID: app?.bundleIdentifier,
             heard: session.heard, text: text, outcome: outcome, error: error,
             heldSeconds: held / .seconds(1),
-            latencyMs: Int(session.timings.releaseToText / .milliseconds(1)), insertionMs: insertionMs))
+            latencyMs: Int(session.timings.releaseToText / .milliseconds(1)), insertionMs: insertionMs,
+            engine: session.finalEngine.rawValue))
     }
 
     /// Whether a dictation shows or types its words while they are spoken.

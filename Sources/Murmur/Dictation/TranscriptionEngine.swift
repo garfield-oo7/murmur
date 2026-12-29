@@ -29,13 +29,16 @@ enum TranscriptionEngine {
     /// drops words at the edges. It ignores recognition hints, so vocabulary only fixes its
     /// output afterwards; DictationTranscriber takes the hints.
     enum Kind: String, CaseIterable, Identifiable {
-        case dictation, speech, voted, mixed
+        case speech, cohere, parakeet, dictation, voted, mixed
         var id: String { rawValue }
+        var localModel: LocalModel? { LocalModel(rawValue: rawValue) }
         var title: String {
             switch self {
-            case .dictation: "Dictation (takes vocabulary hints)"
-            case .speech: "Transcription (more accurate)"
-            case .voted: "Transcription, heard three ways (most accurate)"
+            case .speech: "Apple Speech"
+            case .cohere: "Cohere Transcribe Nano"
+            case .parakeet: "Parakeet Ultra"
+            case .dictation: "Apple Dictation"
+            case .voted: "Apple Speech · Three passes"
             case .mixed: "English + Hinglish"
             }
         }
@@ -82,7 +85,7 @@ enum TranscriptionEngine {
         case .dictation:
             return DictationTranscriber(locale: locale, contentHints: [], transcriptionOptions: [.punctuation],
                                         reportingOptions: liveResults ? [.volatileResults] : [], attributeOptions: [])
-        case .speech:
+        case .speech, .cohere, .parakeet:
             let reporting: Set<SpeechTranscriber.ReportingOption> = usesFastResults
                 ? [.volatileResults, .fastResults]
                 : (liveResults ? [.volatileResults] : [])

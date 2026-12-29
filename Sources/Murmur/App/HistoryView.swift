@@ -111,6 +111,7 @@ struct HistoryView: View {
                     if entry.heard != entry.text, !entry.heard.isEmpty {
                         Text(verbatim: entry.heard).textSelection(.enabled)
                     }
+                    if let name = entry.engine.flatMap(TranscriptionEngine.Kind.init) { Text(name.title) }
                     Text("Text ready in \(entry.latencyMs) ms")
                     if let ms = entry.insertionMs { Text("Insertion finished in \(ms) ms") }
                 }

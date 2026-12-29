@@ -556,8 +556,25 @@ class EngineAndDedupeTests(Folder):
         self.assertNotEqual(voted, key("speech", "NewTerm"))
         self.assertEqual(voted, key("voted", "OtherTerm"))
 
+    def test_local_model_changes_invalidate_only_their_own_audio_cache(self):
+        paths = tune.tuning_paths()
+        cfg, recs = tune.load_config(paths), tune.recordings(paths)
+        with tempfile.TemporaryDirectory() as root, mock.patch.dict(os.environ, MURMUR_MODELS_DIR=root):
+            def key(engine):
+                prefs = self.write_prefs(engine, {"recognitionEngine": engine})
+                with mock.patch.object(tune, "PREFERENCES", prefs):
+                    return tune.fingerprint(cfg, recs, "", "")
+            before = [key("cohere"), key("parakeet"), key("speech")]
+            self.assertEqual(len(set(before)), 3)
+            os.makedirs(os.path.join(root, "cohere-nano", "q8"))
+            with open(os.path.join(root, "cohere-nano", "q8", "vocab.json"), "w") as f:
+                f.write("{}")
+            self.assertNotEqual(before[0], key("cohere"))
+            self.assertEqual(before[1:], [key("parakeet"), key("speech")])
+
     def test_gate_skips_audio_retranscription_on_hint_changes_under_hintless_engines(self):
-        for engine, expect_retranscribe in (("speech", False), ("mixed", False), ("voted", False), ("dictation", True)):
+        for engine, expect_retranscribe in (("speech", False), ("mixed", False), ("voted", False),
+                                            ("cohere", False), ("parakeet", False), ("dictation", True)):
             with self.subTest(engine=engine):
                 prefs = self.write_prefs(engine, {"recognitionEngine": engine})
                 with mock.patch.object(tune, "PREFERENCES", prefs), \

@@ -13,6 +13,7 @@ final class DictationSession {
         var pressToFirstAudio: Duration?
         var pressToFirstLiveText: Duration?
         var releaseToText: Duration = .zero
+        var localModelUsed: Bool?
         var audioSeconds = 0.0
         var buffers = 0
         var source = ""
@@ -36,6 +37,8 @@ final class DictationSession {
     private(set) var timings = Timings()
     private let pressedAt: ContinuousClock.Instant
     private let engineKind: TranscriptionEngine.Kind
+    private var localAudio: Task<Data?, Never>?
+    var finalEngine: TranscriptionEngine.Kind { timings.localModelUsed == false ? .speech : engineKind }
     private var module: any SpeechModule
     private let vocabulary: Vocabulary
     private let translatesHindi: Bool
@@ -142,6 +145,7 @@ final class DictationSession {
     }
 
     func start() async throws {
+        if let model = engineKind.localModel { LocalSpeech.shared.prepare(model) }
         do {
             try await startRecognizing()
         } catch {
@@ -243,6 +247,8 @@ final class DictationSession {
         timings.captureStart = ContinuousClock.now - captureStart
         timings.source = source.name
         source.pipe.closeWithSilence(Self.closingSilence)
+
+        if engineKind.localModel != nil { localAudio = LocalAudio.collect(source.pipe.makeMirrorStream()) }
 
         opinionAnalyzer = await preparedOpinion
         let (analyzer, previewAnalyzer, hinglishAnalyzer, prepareDuration) = try await prepared
@@ -408,6 +414,7 @@ final class DictationSession {
             show?(text, "")
             return text
         }
+        let secondPass = localRecognition()
         // Live preview is done once the key is released; cancel it off the critical path
         // so release-to-text waits only on the primary recognizer.
         let preview = previewAnalyzer
@@ -442,6 +449,15 @@ final class DictationSession {
         // Normally long over: finalizing takes longer than the hardware needs to stop.
         await source?.stopped()
         heard = raw.text
+        if let secondPass {
+            let remaining = max(.zero, secondPass.deadline - ContinuousClock.now)
+            let extra = try? await Self.value(of: secondPass.work, within: remaining)
+            let preferred = LocalModel.preferred(extra, over: heard)
+            timings.localModelUsed = preferred != nil
+            if let preferred { heard = preferred }
+            secondPass.work.cancel()
+            localAudio = nil
+        }
         let translation = translatesHindi ? await HindiTranslation.translate(raw) : nil
         let text = vocabulary.canonicalize(translation ?? heard)
         timings.releaseToText = ContinuousClock.now - released
@@ -449,6 +465,17 @@ final class DictationSession {
         // The caption ends on exactly what gets typed.
         show?(text, "")
         return text
+    }
+
+    /// Run beside Apple's finalization. A cold model or a long recording cannot hold up typing.
+    private func localRecognition() -> (work: Task<String, any Error>, deadline: ContinuousClock.Instant)? {
+        guard let model = engineKind.localModel, let localAudio else { return nil }
+        let deadline = ContinuousClock.now + .milliseconds(600)
+        let work = Task<String, any Error> {
+            guard let data = await localAudio.value, !Task.isCancelled else { return "" }
+            return await LocalSpeech.shared.recognize(data, model: model, deadline: deadline) ?? ""
+        }
+        return (work, deadline)
     }
 
     /// How long the other opinions may take once the primary recognizer has finished.
@@ -593,6 +620,8 @@ final class DictationSession {
     /// Stops everything that was started. Calling it again does nothing.
     func cancel() async {
         onLiveText = nil
+        localAudio?.cancel()
+        localAudio = nil
         // Always stop the microphone first so audio capture releases immediately.
         if let activeSource = source {
             source = nil

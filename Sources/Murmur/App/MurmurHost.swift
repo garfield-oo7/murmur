@@ -69,11 +69,13 @@ public final class MurmurHost {
     public func setMeetingActive(_ active: Bool) {
         meetingActive = active
         guard let model else { return }
+        LocalSpeech.shared.prepare(active ? nil : TranscriptionEngine.Kind.current.localModel)
         model.dictation.setSuspended(active)
         model.hotkey.setEnabled(!active)
     }
 
     public func stop() {
+        if model != nil { LocalSpeech.shared.prepare(nil) }
         model?.shutDown()
         model = nil
         ownership = nil

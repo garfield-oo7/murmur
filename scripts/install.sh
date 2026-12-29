@@ -3,6 +3,7 @@
 #
 #   scripts/install.sh              # release build, install, launch
 #   scripts/install.sh --debug      # debug build
+#   scripts/install.sh --with-local-models  # include the optional Core ML helper
 #   scripts/install.sh --no-open    # don't launch afterwards
 #
 # The app is installed at a fixed path and signed with the "Murmur Dev" identity
@@ -17,10 +18,13 @@ IDENTITY="${MURMUR_SIGN_IDENTITY:-Murmur Dev}"
 BUNDLE_ID="io.github.garfield-oo7.Murmur"
 DEST="$HOME/Applications/Murmur.app"
 open_app=1
+local_speech="${MURMUR_LOCAL_SPEECH:-auto}"
 for arg in "$@"; do
   case "$arg" in
     --debug) CONFIG=debug ;;
     --no-open) open_app=0 ;;
+    --with-local-models) local_speech=1 ;;
+    --without-local-models) local_speech=0 ;;
     -h|--help) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option: $arg" >&2; exit 2 ;;
   esac
@@ -60,6 +64,9 @@ else
   echo "⚠︎ no \"$IDENTITY\" identity (run scripts/make-dev-cert.sh); signing ad-hoc."
   echo "  Accessibility will need re-granting after each build."
   sign_as="-"
+fi
+if [[ "$local_speech" == 1 || ( "$local_speech" == auto && -x "$DEST/Contents/Helpers/MurmurLocalSpeech" ) ]]; then
+  scripts/bundle-local-speech.sh "$app" "$sign_as"
 fi
 codesign --force --options runtime --timestamp=none \
   --entitlements Resources/Murmur.entitlements --sign "$sign_as" "$app"

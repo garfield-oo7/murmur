@@ -32,13 +32,14 @@ enum CommandLineTool {
             run { try await SMAppService.mainApp.unregister() }
         case "--help", "-h":
             print("""
-                usage: Murmur [--transcribe [--engine dictation|transcription|voted|hinglish] [--word-model TEXT] [--translate]
+                usage: Murmur [--transcribe [--engine dictation|transcription|voted|hinglish|cohere|parakeet] [--word-model TEXT] [--translate]
                                             [--realtime [--captions] [--warm]]
                                             [--user-vocabulary FILE] [--json] AUDIO... |
                                --canonicalize [--user-vocabulary FILE] | --status | --unregister-login-item]
                   --transcribe AUDIO...      print what Murmur would type for each audio file (the raw
                                              recognition goes to stderr as "heard: …")
-                    --engine MODE            use dictation, transcription, voted or hinglish for this command
+                    --engine MODE            use dictation, transcription, voted, hinglish, cohere or parakeet
+                                             (cohere and parakeet need the bundled helper and local models)
                     --word-model TEXT        use a local text file to break close votes with --engine voted
                                              (voted always processes audio at speaking speed)
                     --translate              use hinglish and translate Hindi with installed language packs
@@ -91,7 +92,9 @@ enum CommandLineTool {
                 case "transcription": options.engine = .speech
                 case "hinglish": options.engine = .mixed
                 case "voted": options.engine = .voted
-                default: usageError("--engine needs dictation, transcription, voted or hinglish")
+                case "cohere": options.engine = .cohere
+                case "parakeet": options.engine = .parakeet
+                default: usageError("--engine needs dictation, transcription, voted, hinglish, cohere or parakeet")
                 }
             case "--translate":
                 options.translate = true
@@ -178,12 +181,23 @@ enum CommandLineTool {
         if options.translate && kind != .mixed { usageError("--translate requires --engine hinglish") }
         if options.wordModel != nil && kind != .voted { usageError("--word-model requires --engine voted") }
         let live = options.realtime || kind == .voted
+        if let model = kind.localModel, !(await LocalSpeech.shared.isReady(model)) {
+            usageError("The \(kind.title) helper or model is unavailable. Check the installation and MURMUR_MODELS_DIR.")
+        }
         if live { await reserveInstalledModels(kind) }
         let spares = SpareRecognizers()
         for file in options.files {
             if kind != .dictation, live {
                 if options.warm { await spares.prepare(.init(vocabulary: vocabulary, live: true, engine: kind), vocabulary: vocabulary) }
                 try await transcribeLive(file, kind: kind, vocabulary: vocabulary, spares: spares, options: options)
+                continue
+            }
+            if let model = kind.localModel {
+                let pcm = try await LocalAudio.file(URL(filePath: file))
+                guard let raw = await LocalSpeech.shared.recognize(pcm, model: model, deadline: .now + .seconds(5)) else {
+                    throw CocoaError(.fileReadUnknown)
+                }
+                try printResult(file: file, raw: raw, text: vocabulary.canonicalize(raw), kind: kind, options: options, clock: nil)
                 continue
             }
             if kind == .mixed {
@@ -287,6 +301,7 @@ enum CommandLineTool {
                 if options.captions { object["captions"] = captions.all.map { [$0.0, $0.1] } }
             }
             if let timings {
+                object["localModelUsed"] = timings.localModelUsed
                 object["voteMs"] = timings.vote.map { Int($0 / .milliseconds(1)) }
                 object["opinionsMissing"] = timings.opinionsMissing
                 if let startTime { object["startMs"] = startTime / .milliseconds(1) }

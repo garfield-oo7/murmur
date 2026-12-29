@@ -67,7 +67,7 @@ nonisolated final class InputPipe: Sendable {
         let isFirst = state.withLock {
             $0.stats.buffers += 1
             $0.stats.seconds += input.bufferDuration.seconds
-            $0.end = (input.bufferStartTime.map { $0 + input.bufferDuration }, input.buffer.format)
+            $0.end = (input.bufferStartTime.map { $0 + input.bufferDuration }, input.bufferFormat)
             if $0.retainsInputs { $0.stats.inputs.append(input) }
             for mirror in $0.mirrors { mirror.yield(input) }
             guard $0.stats.firstAt == nil else { return false }

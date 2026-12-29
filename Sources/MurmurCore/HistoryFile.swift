@@ -28,10 +28,12 @@ public struct HistoryEntry: Codable, Equatable, Sendable, Identifiable {
     public var latencyMs: Int
     /// Key release through completed insertion, unavailable in older entries and failed attempts.
     public var insertionMs: Int?
+    /// Engine that supplied the final words, including a fallback to Apple Speech.
+    public var engine: String?
 
     public init(date: Date = .now, app: String? = nil, bundleID: String? = nil, heard: String, text: String,
                 outcome: Outcome, error: String? = nil, heldSeconds: Double = 0, latencyMs: Int = 0,
-                insertionMs: Int? = nil) {
+                insertionMs: Int? = nil, engine: String? = nil) {
         self.date = date
         self.app = app
         self.bundleID = bundleID
@@ -42,6 +44,7 @@ public struct HistoryEntry: Codable, Equatable, Sendable, Identifiable {
         self.heldSeconds = heldSeconds
         self.latencyMs = latencyMs
         self.insertionMs = insertionMs
+        self.engine = engine
     }
 }
 

@@ -67,6 +67,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !model.permissions.allGranted { model.showSetup() }
         model.status.start()
         if !CommandLine.arguments.contains("--test-dictation") { model.launchAtLogin.enableOnFirstLaunch() }
+        LocalSpeech.shared.prepare(TranscriptionEngine.Kind.current.localModel)
         Task { [model] in
             // Reserving an on-disk model is instant; a real download runs in the
             // background and shows progress in the setup window.

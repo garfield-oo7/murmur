@@ -137,7 +137,7 @@ def rule_term(line):
     return line.split("|")[0].strip()
 
 
-HINTLESS_ENGINES = frozenset({"speech", "mixed", "voted"})
+HINTLESS_ENGINES = frozenset({"speech", "mixed", "voted", "cohere", "parakeet"})
 
 
 def recognition_engine(prefs_path=None):
@@ -805,6 +805,25 @@ def fingerprint(cfg, recs, user_text, bundled_text):
     terms = recognition_hints(bundled_text, user_text) if engine_uses_hints(engine) else []
     st = os.stat(cfg["murmur"])
     parts = [cfg["murmur"], str(st.st_size), str(int(st.st_mtime)), engine, "\n".join(terms)]
+    if engine in {"cohere", "parakeet"}:
+        executable_dir = os.path.dirname(os.path.realpath(cfg["murmur"]))
+        helper_dir = os.path.join(os.path.dirname(executable_dir), "Helpers") if os.path.basename(executable_dir) == "MacOS" else executable_dir
+        paths = [os.path.join(helper_dir, "MurmurLocalSpeech")]
+        roots = [os.path.expanduser(f"~/Library/Application Support/{app}/Models") for app in ("Murmur", "OpenGranola")]
+        if os.environ.get("MURMUR_MODELS_DIR"):
+            roots = [os.environ["MURMUR_MODELS_DIR"]]
+        elif os.environ.get("OPEN_GRANOLA_HOME"):
+            roots = [os.path.join(os.environ["OPEN_GRANOLA_HOME"], "Models")]
+        for root in roots:
+            folder = os.path.join(root, "cohere-nano/q8" if engine == "cohere" else "parakeet-ultra")
+            for directory, _, files in os.walk(folder):
+                paths.extend(os.path.join(directory, name) for name in files)
+        for path in sorted(paths):
+            try:
+                info = os.stat(path)
+            except FileNotFoundError:
+                continue
+            parts.append(f"{path}:{info.st_size}:{info.st_mtime_ns}")
     parts += [f"{rid}:{os.path.getsize(wav)}:{int(os.path.getmtime(wav))}" for rid, _, wav, _ in recs]
     return hashlib.sha256("\x00".join(parts).encode()).hexdigest()[:20]
 
