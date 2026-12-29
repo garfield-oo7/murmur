@@ -26,6 +26,10 @@ final class AppModel {
         hotkey.onCancel = { [dictation] in dictation.cancel() }
         hotkey.onRestart = { [dictation] in dictation.restart() }
         hotkey.onHandsFree = { [dictation] enabled in dictation.pill.setHandsFree(enabled) }
+        hotkey.onPaste = { [dictation] flags in dictation.pasteLast(holding: flags) }
+        hotkey.onHistory = { [weak self] in
+            if self?.dictation.state == .idle { self?.showHistory() }
+        }
         dictation.pill.onFinish = { [weak hotkey] in hotkey?.send(.finish) }
         dictation.pill.onCancel = { [weak hotkey] in hotkey?.send(.cancel) }
         dictation.onIdle = { [weak hotkey] in hotkey?.send(.stopped) }

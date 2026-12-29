@@ -1,5 +1,4 @@
 import AVFoundation
-import Carbon.HIToolbox
 import MurmurCore
 import SwiftUI
 
@@ -35,6 +34,7 @@ struct SettingsView: View {
     @AppStorage(HindiTranslation.key) private var translateHindi = false
     @AppStorage(DictationHistory.enabledKey) private var keepHistory = true
     @AppStorage(DictationHistory.retentionKey) private var historyDays = 30
+    @State private var showingShortcuts = false
     @State private var confirmingClear = false
 
     var body: some View {
@@ -144,15 +144,24 @@ struct SettingsView: View {
         }
         SettingsGroup {
             LabeledContent {
-                ShortcutRecorder(hotkey: model.hotkey).disabled(!model.hotkey.isEnabled)
+                HStack(spacing: 12) {
+                    Text(model.hotkey.displayName).fontWeight(.medium)
+                    Button("Shortcuts…") { showingShortcuts = true }
+                        .disabled(!model.hotkey.isEnabled || model.dictation.state != .idle)
+                }
             } label: {
                 SettingTitle("Hold to talk", detail: "Release to insert. Esc cancels and Delete starts over.")
             }
             Divider()
+            if !model.hotkey.unavailable.isEmpty {
+                Label("A shortcut is unavailable. Choose another in Shortcuts.", systemImage: "exclamationmark.triangle")
+                    .font(.callout).foregroundStyle(.orange)
+            }
             Toggle(isOn: $handsFree) {
-                SettingTitle("Hands-free shortcuts", detail: "Double-tap \(model.hotkey.displayName) or add Space while holding. Press \(model.hotkey.displayName) again to finish.")
+                SettingTitle("Hands-free gestures", detail: "Double-tap \(model.hotkey.displayName) or add Space while holding. Press \(model.hotkey.displayName) again to finish.")
             }
         }
+        .sheet(isPresented: $showingShortcuts) { ShortcutSettings(hotkey: model.hotkey) }
         SettingsGroup {
             LabeledContent("Microphone") {
                 Picker("Microphone", selection: $microphone) {
@@ -350,66 +359,5 @@ private extension TranscriptionEngine.Kind {
         case .voted: "Compares three readings and uses saved words to break ties."
         case .mixed: "Keeps English and Hindi together, with optional translation."
         }
-    }
-}
-
-/// Click, then press a key combination. Needs at least one of ⌃⌥⌘ (or an F-key) so a
-/// plain letter can't be hijacked system-wide. Esc stops recording.
-private struct ShortcutRecorder: View {
-    let hotkey: HotkeyManager
-    @State private var isRecording = false
-    @State private var monitor: Any?
-    @State private var message: String?
-
-    var body: some View {
-        VStack(alignment: .trailing, spacing: 4) {
-            HStack {
-                Button(isRecording ? "Press keys…" : hotkey.displayName) {
-                    isRecording ? stop() : start()
-                }
-                .frame(minWidth: 110)
-                if hotkey.shortcut != .default {
-                    Button("Reset") { apply(.default) }
-                }
-            }
-            if let message {
-                Text(message).font(.caption).foregroundStyle(.red)
-            }
-        }
-        .onDisappear(perform: stop)
-    }
-
-    private func start() {
-        message = nil
-        isRecording = true
-        hotkey.suspend()
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            let code = Int(event.keyCode)
-            if code == kVK_Escape {
-                stop()
-                return nil
-            }
-            let flags = event.modifierFlags.intersection([.control, .option, .shift, .command])
-            let isFunctionKey = Shortcut.isFunctionKey(code)
-            guard !flags.intersection([.control, .option, .command]).isEmpty || isFunctionKey else {
-                message = "Include ⌃, ⌥ or ⌘ (or use an F-key)."
-                return nil
-            }
-            apply(Shortcut(keyCode: UInt32(code), flags: flags))
-            stop()
-            return nil
-        }
-    }
-
-    private func apply(_ shortcut: Shortcut) {
-        message = hotkey.change(to: shortcut) ? nil : "\(shortcut.displayName) is taken by another app."
-    }
-
-    private func stop() {
-        guard isRecording else { return }
-        if let monitor { NSEvent.removeMonitor(monitor) }
-        monitor = nil
-        isRecording = false
-        hotkey.resume() // no-op if apply() already registered the new shortcut
     }
 }

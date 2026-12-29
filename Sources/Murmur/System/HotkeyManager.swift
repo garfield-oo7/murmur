@@ -48,6 +48,25 @@ struct Shortcut: Codable, Equatable {
 
     static func isFunctionKey(_ keyCode: Int) -> Bool { fKeys[keyCode] != nil }
 
+    var restriction: String? {
+        let code = Int(keyCode)
+        let flags = eventFlags.subtracting(.maskShift)
+        if flags.isEmpty && !Self.isFunctionKey(code) { return "Include ⌃, ⌥ or ⌘, or use an F-key." }
+        if [kVK_Escape, kVK_Delete, kVK_ForwardDelete].contains(code) {
+            return "Escape and Delete are used while dictating."
+        }
+        if code == kVK_Tab || (flags == .maskCommand && [kVK_ANSI_Q, kVK_ANSI_W, kVK_Space].contains(code)) {
+            return "That shortcut is reserved for macOS."
+        }
+        if flags == .maskCommand || flags == .maskControl {
+            let editing = [kVK_ANSI_A, kVK_ANSI_C, kVK_ANSI_V, kVK_ANSI_X, kVK_ANSI_Y, kVK_ANSI_Z]
+            if editing.contains(code) || ["a", "c", "v", "x", "y", "z"].contains(Self.keyName(keyCode).lowercased()) {
+                return "Choose a shortcut that isn’t used for editing."
+            }
+        }
+        return nil
+    }
+
     /// The modifiers as event flags, for checking which keys are still held.
     var eventFlags: CGEventFlags {
         var flags: CGEventFlags = []
@@ -81,12 +100,32 @@ struct Shortcut: Codable, Equatable {
     }
 }
 
+enum ShortcutCommand: UInt32, CaseIterable {
+    case hold = 1, toggle = 5, paste, history, cancel
+
+    var key: String { self == .hold ? "hotkey" : "hotkey.\(self)" }
+    var initial: Shortcut? { self == .hold ? .default : nil }
+    var title: String {
+        switch self {
+        case .hold: "Hold to talk"
+        case .toggle: "Start or finish hands-free"
+        case .paste: "Paste last dictation"
+        case .history: "Open history"
+        case .cancel: "Cancel dictation"
+        }
+    }
+}
+
 /// Global hold-to-talk hotkey via Carbon `RegisterEventHotKey`, which needs no
 /// permission. Verified on macOS 27 in M2: Option-only combos fire, with both pressed
 /// and released events.
 @Observable
 final class HotkeyManager {
-    private(set) var shortcut: Shortcut
+    private let defaults: UserDefaults
+    private var bindings: [ShortcutCommand: Shortcut] = [:]
+    var shortcut: Shortcut { bindings[.hold] ?? .default }
+    func binding(for command: ShortcutCommand) -> Shortcut? { bindings[command] }
+    private(set) var unavailable: Set<ShortcutCommand> = []
     private var gesture = TalkGesture()
     var handsFree: Bool { gesture.handsFree }
     static let handsFreeKey = "handsFreeShortcuts"
@@ -94,8 +133,7 @@ final class HotkeyManager {
         MurmurPreferences.shared.object(forKey: handsFreeKey) as? Bool ?? true
     }
     private(set) var registrationStatus: OSStatus?
-    /// Murmur's deletes in flight. While it deletes words it typed with ⌫, the ⌫ and Esc
-    /// hotkeys are off, so its own ⌫ reaches the app instead of starting over.
+    /// While Murmur deletes words, ⌫ must reach the app instead of starting over.
     @ObservationIgnored private var cancelKeySuspensions = 0
 
     @ObservationIgnored var onPress: (() -> Bool)?
@@ -104,7 +142,10 @@ final class HotkeyManager {
     /// ⌫ while held: throw away what's been said and keep listening.
     @ObservationIgnored var onRestart: (() -> Void)?
 
-    @ObservationIgnored private var hotKeyRef: EventHotKeyRef?
+    @ObservationIgnored var onPaste: ((CGEventFlags) -> Void)?
+    @ObservationIgnored var onHistory: (() -> Void)?
+    @ObservationIgnored private var registered: [ShortcutCommand: EventHotKeyRef] = [:]
+    @ObservationIgnored private var pressedCommands: Set<ShortcutCommand> = []
     @ObservationIgnored private var cancelRefs: [EventHotKeyRef] = []
     @ObservationIgnored private var handlerRef: EventHandlerRef?
     @ObservationIgnored private var releaseWatchdog: Task<Void, Never>?
@@ -114,56 +155,73 @@ final class HotkeyManager {
     private var recordingShortcut = false
 
     private static let signature: OSType = 0x4D524D52 // 'MRMR'
-    private static let mainID: UInt32 = 1
     private static let cancelID: UInt32 = 2
     private static let restartID: UInt32 = 3
     private static let lockID: UInt32 = 4
-    private static let defaultsKey = "hotkey"
     private static let log = Logger(subsystem: "io.github.garfield-oo7.Murmur", category: "hotkey")
 
     var displayName: String { shortcut.displayName }
     var isRegistered: Bool { registrationStatus == noErr }
 
-    init() {
-        if let data = MurmurPreferences.shared.data(forKey: Self.defaultsKey),
-           let saved = try? JSONDecoder().decode(Shortcut.self, from: data) {
-            shortcut = saved
-        } else {
-            shortcut = .default
+    init(defaults: UserDefaults = MurmurPreferences.shared) {
+        self.defaults = defaults
+        for command in ShortcutCommand.allCases {
+            if let data = defaults.data(forKey: command.key),
+               let saved = try? JSONDecoder().decode(Shortcut.self, from: data),
+               saved.restriction == nil, !bindings.values.contains(saved) {
+                bindings[command] = saved
+            } else {
+                bindings[command] = command.initial
+            }
         }
     }
 
     func register() {
         guard isEnabled, !recordingShortcut else { return }
         installHandlerIfNeeded()
-        guard handlerRef != nil, hotKeyRef == nil else { return }
-        let id = EventHotKeyID(signature: Self.signature, id: Self.mainID)
-        let status = RegisterEventHotKey(shortcut.keyCode, shortcut.modifiers, id, GetApplicationEventTarget(), 0, &hotKeyRef)
-        registrationStatus = status
-        if status == noErr {
-            Self.log.notice("registered \(self.displayName, privacy: .public)")
-        } else {
-            hotKeyRef = nil
-            Self.log.error("RegisterEventHotKey \(self.displayName, privacy: .public) failed: \(status)")
+        guard handlerRef != nil else { return }
+        for (command, key) in bindings where registered[command] == nil && command != .cancel {
+            let id = EventHotKeyID(signature: Self.signature, id: command.rawValue)
+            var ref: EventHotKeyRef?
+            let status = RegisterEventHotKey(key.keyCode, key.modifiers, id, GetApplicationEventTarget(), 0, &ref)
+            if command == .hold { registrationStatus = status }
+            if status == noErr, let ref {
+                registered[command] = ref
+                unavailable.remove(command)
+                Self.log.notice("registered \(key.displayName, privacy: .public)")
+            } else {
+                unavailable.insert(command)
+                Self.log.error("RegisterEventHotKey \(key.displayName, privacy: .public) failed: \(status)")
+            }
         }
     }
 
     /// Switches to a new shortcut. Returns false (keeping the old one) if it can't be
     /// registered, e.g. because another app already owns it.
     @discardableResult
-    func change(to new: Shortcut) -> Bool {
-        guard isEnabled else { return false }
+    func change(to new: Shortcut?, for command: ShortcutCommand = .hold) -> Bool {
+        guard isEnabled, !gesture.recording, new != nil || command != .hold, new?.restriction == nil,
+              !bindings.contains(where: { $0.key != command && $0.value == new }) else { return false }
+        if let new, command == .cancel {
+            let id = EventHotKeyID(signature: Self.signature, id: Self.cancelID)
+            var ref: EventHotKeyRef?
+            guard RegisterEventHotKey(new.keyCode, new.modifiers, id, GetApplicationEventTarget(), 0, &ref) == noErr,
+                  let ref else { return false }
+            UnregisterEventHotKey(ref)
+        }
         recordingShortcut = false
-        let old = shortcut
+        let old = bindings[command]
         unregisterMain()
-        shortcut = new
+        bindings[command] = new
         register()
-        guard isRegistered else {
-            shortcut = old
+        guard command == .cancel || new == nil || registered[command] != nil else {
+            bindings[command] = old
+            unavailable.remove(command)
             register()
             return false
         }
-        MurmurPreferences.shared.set(try? JSONEncoder().encode(new), forKey: Self.defaultsKey)
+        if let new { defaults.set(try? JSONEncoder().encode(new), forKey: command.key) }
+        else { defaults.removeObject(forKey: command.key) }
         return true
     }
 
@@ -173,6 +231,16 @@ final class HotkeyManager {
         cancelRefs.forEach { UnregisterEventHotKey($0) }
         cancelRefs.removeAll()
         guard gesture.recording else { return }
+        if let key = bindings[.cancel] {
+            let id = EventHotKeyID(signature: Self.signature, id: Self.cancelID)
+            var ref: EventHotKeyRef?
+            if RegisterEventHotKey(key.keyCode, key.modifiers, id, GetApplicationEventTarget(), 0, &ref) == noErr, let ref {
+                cancelRefs.append(ref)
+                unavailable.remove(.cancel)
+            } else {
+                unavailable.insert(.cancel)
+            }
+        }
         var keys = [(kVK_Escape, Self.cancelID)]
         if !handsFree {
             if cancelKeySuspensions == 0 { keys.append((kVK_Delete, Self.restartID)) }
@@ -191,7 +259,7 @@ final class HotkeyManager {
         }
     }
 
-    /// Turns the ⌫ and Esc hotkeys off (true) or back on (false) for one delete.
+    /// Temporarily unregister ⌫ while a correction is in flight.
     func suspendCancelKeys(_ suspend: Bool) {
         cancelKeySuspensions = max(0, cancelKeySuspensions + (suspend ? 1 : -1))
         updateCancelKeys()
@@ -216,8 +284,10 @@ final class HotkeyManager {
     isolated deinit { stop() }
 
     private func unregisterMain() {
-        if let hotKeyRef { UnregisterEventHotKey(hotKeyRef) }
-        hotKeyRef = nil
+        for key in registered.values { UnregisterEventHotKey(key) }
+        registered.removeAll()
+        pressedCommands.removeAll()
+        unavailable.removeAll()
         registrationStatus = nil
         send(.cancel)
         gesture = TalkGesture()
@@ -306,8 +376,20 @@ final class HotkeyManager {
     }
 
     private func handle(id: UInt32, pressed: Bool) {
+        guard isEnabled, !recordingShortcut else { return }
+        if let command = ShortcutCommand(rawValue: id), let key = bindings[command] {
+            if command == .hold { return send(pressed ? .press : .release) }
+            guard pressed else { pressedCommands.remove(command); return }
+            guard pressedCommands.insert(command).inserted else { return }
+            switch command {
+            case .toggle: send(.toggle)
+            case .paste: if !gesture.recording { onPaste?(key.eventFlags) }
+            case .history: if !gesture.recording { onHistory?() }
+            case .cancel, .hold: break
+            }
+            return
+        }
         switch (id, pressed) {
-        case (Self.mainID, _): send(pressed ? .press : .release)
         case (Self.cancelID, true): send(.cancel)
         case (Self.lockID, true): send(.lock)
         case (Self.restartID, true):

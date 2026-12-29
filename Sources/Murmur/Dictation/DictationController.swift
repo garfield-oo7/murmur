@@ -25,7 +25,7 @@ final class DictationController {
         lastTranscript ?? history.recent.first(where: { !$0.text.isEmpty })?.text
     }
 
-    func pasteLast() {
+    func pasteLast(holding modifiers: CGEventFlags = []) {
         guard !isSuspended, state == .idle, let text = recoverableText else { return }
         state = .finalizing
         lastError = nil
@@ -33,7 +33,7 @@ final class DictationController {
             defer { reset() }
             guard !isSuspended else { return }
             do {
-                try await TextInserter.insert(text, holding: [], releasedAt: .now, evidence: .init())
+                try await TextInserter.insert(text, holding: modifiers, releasedAt: .now, evidence: .init())
             } catch {
                 fail(message: error.localizedDescription)
             }
