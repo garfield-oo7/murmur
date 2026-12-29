@@ -65,6 +65,7 @@ struct HistoryView: View {
             .padding(.horizontal, 16).padding(.vertical, 10)
         }
         .frame(minWidth: 390, idealWidth: 560, minHeight: 340, idealHeight: 560)
+        .background(Color(nsColor: .windowBackgroundColor))
         .sheet(item: $comparison) { entry in
             CompareDictationView(actual: entry.text)
         }
@@ -85,14 +86,14 @@ struct HistoryView: View {
     private func row(_ entry: HistoryEntry, index: Int) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
-                if let app = entry.app { Text(app).fontWeight(.medium) }
-                Text(entry.date, style: .time)
+                if let app = entry.app { Text(app).fontWeight(.medium).lineLimit(1).truncationMode(.middle) }
+                Text(entry.date, style: .time).fixedSize()
                 if entry.outcome != .inserted {
                     Text(entry.outcome == .failed ? "Failed" : "Not inserted").foregroundStyle(.orange)
                 }
                 Spacer()
                 if !entry.text.isEmpty {
-                    Button("Check wording…") { comparison = entry }.buttonStyle(.borderless)
+                    Button("Check wording…") { comparison = entry }.buttonStyle(.borderless).fixedSize()
                     Button {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(entry.text, forType: .string)
@@ -101,6 +102,7 @@ struct HistoryView: View {
                         Label(copied == index ? "Copied" : "Copy", systemImage: copied == index ? "checkmark" : "doc.on.doc")
                     }
                     .buttonStyle(.borderless)
+                    .fixedSize()
                 }
             }
             .font(.caption)

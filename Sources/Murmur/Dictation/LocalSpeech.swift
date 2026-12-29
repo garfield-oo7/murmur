@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import Observation
 import Speech
 
 nonisolated enum LocalModel: String, Sendable, CaseIterable {
@@ -119,12 +120,25 @@ nonisolated enum LocalAudio {
     }
 }
 
+@Observable final class LocalSpeechStatus {
+    nonisolated enum Phase: Equatable {
+        case idle, loading(LocalModel), ready(LocalModel), failed(LocalModel)
+    }
+
+    static let shared = LocalSpeechStatus()
+    fileprivate(set) var phase = Phase.idle
+}
+
 /// All mutable worker state and blocking pipe I/O live on the same serial queue.
 nonisolated final class LocalSpeech: @unchecked Sendable {
     static let shared = LocalSpeech()
     private let queue = DispatchQueue(label: "murmur.local-speech", qos: .userInitiated)
     private var worker: Worker?
     private var expiration: DispatchWorkItem?
+
+    private func publish(_ phase: LocalSpeechStatus.Phase) {
+        DispatchQueue.main.async { LocalSpeechStatus.shared.phase = phase }
+    }
 
     func prepare(_ model: LocalModel?) {
         queue.async { self.open(model) }
@@ -142,17 +156,22 @@ nonisolated final class LocalSpeech: @unchecked Sendable {
     private func open(_ model: LocalModel?) {
         if worker?.model != model || worker?.process.isRunning == false {
             worker = nil
-            if let model, let executable = LocalModel.helper, let directory = model.directory() {
-                worker = try? Worker(model: model, executable: executable, directory: directory)
+            if let model {
+                publish(.loading(model))
+                if let executable = LocalModel.helper, let directory = model.directory() {
+                    worker = try? Worker(model: model, executable: executable, directory: directory)
+                }
+                publish(worker == nil ? .failed(model) : .ready(model))
             }
         }
+        if model == nil { publish(.idle) }
         expireWhenIdle()
     }
 
     private func expireWhenIdle() {
         expiration?.cancel()
         guard worker != nil else { return }
-        let expire = DispatchWorkItem { [weak self] in self?.worker = nil }
+        let expire = DispatchWorkItem { [weak self] in self?.open(nil) }
         expiration = expire
         queue.asyncAfter(deadline: .now() + 300, execute: expire)
     }
@@ -169,6 +188,7 @@ nonisolated final class LocalSpeech: @unchecked Sendable {
                     reply.resume(returning: text)
                 } catch {
                     self.worker = nil
+                    self.publish(.failed(model))
                     reply.resume(returning: nil)
                 }
             }

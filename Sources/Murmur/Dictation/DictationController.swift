@@ -26,6 +26,7 @@ final class DictationController {
         let text: String
         let engine: TranscriptionEngine.Kind
         let latencyMs: Int
+        let usedFallback: Bool
     }
 
     private var sampleReply: ((Sample) -> Void)?
@@ -410,7 +411,8 @@ final class DictationController {
                     guard self.session === session else { return }
                     if !self.interruptedDuringFinish {
                         sample(Sample(text: recognized, engine: session.finalEngine,
-                                      latencyMs: Int(session.timings.releaseToText / .milliseconds(1))))
+                                      latencyMs: Int(session.timings.releaseToText / .milliseconds(1)),
+                                      usedFallback: session.timings.localModelUsed == false))
                     }
                     self.pill.finished()
                     self.reset()

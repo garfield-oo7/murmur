@@ -132,5 +132,6 @@ struct AddTermView: View {
             }
         }
         .padding(24).frame(width: 400)
+        .background(Color(nsColor: .windowBackgroundColor))
     }
 }

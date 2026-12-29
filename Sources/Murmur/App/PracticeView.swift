@@ -73,6 +73,10 @@ struct PracticeView: View {
                     Spacer()
                     Text("\(result.engine.title) · \(result.latencyMs) ms").font(.callout).foregroundStyle(.secondary)
                 }
+                if result.usedFallback {
+                    Text("Apple Speech finished this test because the second pass was unavailable or late.")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
                 if result.text.isEmpty {
                     Text("No speech detected. Check your microphone and try again.")
                 } else {
@@ -165,6 +169,7 @@ struct CompareDictationView: View {
         }
         .frame(width: 462)
         .padding(24)
+        .background(Color(nsColor: .windowBackgroundColor))
         .task(id: reference) {
             score = nil
             guard !reference.isEmpty else { return }

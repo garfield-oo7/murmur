@@ -221,24 +221,37 @@ struct SettingsView: View {
         SettingsGroup {
             ForEach(TranscriptionEngine.Kind.allCases) { item in
                 if item != TranscriptionEngine.Kind.allCases.first { Divider() }
-                let available = item.localModel?.available ?? true
-                Button { engine = item.rawValue } label: {
+                let missing = item.localModel?.setupHint
+                let selected = engine == item.rawValue
+                Button {
+                    if selected, let local = item.localModel, !model.dictation.isSuspended {
+                        LocalSpeech.shared.prepare(local)
+                    } else { engine = item.rawValue }
+                } label: {
                     HStack(spacing: 12) {
-                        Image(systemName: engine == item.rawValue ? "checkmark.circle.fill" : "circle")
+                        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                             .font(.title3)
-                            .foregroundStyle(engine == item.rawValue ? Color.accentColor : Color.secondary)
-                        SettingTitle(item.title, detail: available ? item.detail : "Requires the offline helper and \(item.title) model files.")
+                            .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+                        SettingTitle(item.title, detail: missing ?? item.detail)
                         Spacer(minLength: 0)
+                        if selected, missing == nil, let local = item.localModel, !model.dictation.isSuspended {
+                            ModelAvailability(model: local)
+                        }
                     }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .disabled(!available || model.dictation.state != .idle)
-                .accessibilityAddTraits(engine == item.rawValue ? .isSelected : [])
+                .disabled(missing != nil || model.dictation.state != .idle)
+                .accessibilityAddTraits(selected ? .isSelected : [])
             }
             if engine == TranscriptionEngine.Kind.mixed.rawValue {
                 Toggle("Type Hindi as English", isOn: $translateHindi)
                     .help("If a translation pack is missing, Murmur keeps the original words.")
+            }
+        }
+        .onAppear {
+            if !model.dictation.isSuspended, let local = LocalModel(rawValue: engine), local.available {
+                LocalSpeech.shared.prepare(local)
             }
         }
         .onChange(of: engine) {
@@ -369,5 +382,31 @@ private extension TranscriptionEngine.Kind {
         case .voted: "Compares three readings and uses saved words to break ties."
         case .mixed: "Keeps English and Hindi together, with optional translation."
         }
+    }
+}
+
+private extension LocalModel {
+    var setupHint: String? {
+        guard Self.helper != nil else { return "Install Murmur with the optional offline speech helper." }
+        guard directory() != nil else { return "Needs model files in Murmur or OpenGranola under Models/\(subpath)." }
+        return nil
+    }
+}
+
+struct ModelAvailability: View {
+    let model: LocalModel
+
+    var body: some View {
+        Group {
+            switch LocalSpeechStatus.shared.phase {
+            case .loading(model): Text("Loading…").foregroundStyle(.secondary)
+            case .ready(model): Label("Ready", systemImage: "checkmark").foregroundStyle(.green)
+            case .failed(model): Label("Retry", systemImage: "arrow.clockwise").foregroundStyle(.orange)
+            default: Text("Load").foregroundStyle(.secondary)
+            }
+        }
+        .labelStyle(.titleAndIcon)
+        .font(.caption.weight(.medium))
+        .fixedSize()
     }
 }

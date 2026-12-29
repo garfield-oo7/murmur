@@ -47,6 +47,7 @@ struct ShortcutSettings: View {
         }
         .padding(24)
         .frame(width: 486)
+        .background(Color(nsColor: .windowBackgroundColor))
         .onDisappear(perform: stop)
         .onChange(of: hotkey.isEnabled) { if !hotkey.isEnabled { stop() } }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in stop() }
