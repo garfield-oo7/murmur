@@ -172,8 +172,11 @@ final class DictationSession {
             }
         }
 
-        guard await AssetInventory.status(forModules: [module]) == .installed else {
-            throw DictationError.modelNotInstalled
+        if await AssetInventory.status(forModules: [module]) != .installed {
+            await SpeechModel.reserveInstalledLocales(for: engineKind)
+            guard await AssetInventory.status(forModules: [module]) == .installed else {
+                throw DictationError.modelNotInstalled
+            }
         }
 
         if engineKind != .dictation {

@@ -20,6 +20,16 @@ final class SpeechModel {
     let locale = Locale(identifier: "en-US")
     private static let log = Logger(subsystem: "io.github.garfield-oo7.Murmur", category: "speech-model")
 
+    /// A new host has its own reservations. Use installed languages without starting a download
+    /// or evicting any of the meeting app’s languages.
+    static func reserveInstalledLocales(for kind: TranscriptionEngine.Kind) async {
+        let installed = await SpeechTranscriber.installedLocales + DictationTranscriber.installedLocales
+        let needed = [TranscriptionEngine.locale] + (kind == .mixed ? [TranscriptionEngine.hinglishLocale] : [])
+        for locale in needed where installed.contains(where: { $0.identifier(.bcp47) == locale.identifier(.bcp47) }) {
+            _ = try? await AssetInventory.reserve(locale: locale)
+        }
+    }
+
     /// Every engine (and the Hinglish model), so switching in Settings never needs another download.
     private func makeModules() -> [any SpeechModule] {
         TranscriptionEngine.Kind.allCases.map { TranscriptionEngine.makeModule($0) }
