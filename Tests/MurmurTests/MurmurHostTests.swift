@@ -65,8 +65,15 @@ import Testing
         #expect(!controller.keyDown())
         #expect(controller.state == .idle)
         #expect(controller.lastError == nil)
+        var starts = 0
+        controller.practice(start: { starts += 1 }, receive: { _ in Issue.record("Unexpected sample") })
+        #expect(starts == 0)
+        #expect(!controller.isPracticing)
         controller.setSuspended(false)
         #expect(!controller.isSuspended)
+        controller.practice(start: { starts += 1 }, receive: { _ in Issue.record("Unexpected sample") })
+        #expect(starts == 1)
+        #expect(!controller.isPracticing)
     }
 
     @Test func hiddenRecorderCannotReregisterDuringAMeeting() {

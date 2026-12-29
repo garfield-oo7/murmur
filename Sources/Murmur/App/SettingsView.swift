@@ -8,6 +8,7 @@ struct SettingsView: View {
         case models = "Speech models"
         case writing = "Writing"
         case waveform = "Waveform"
+        case practice = "Try dictation"
         case history = "History"
 
         var id: Self { self }
@@ -17,6 +18,7 @@ struct SettingsView: View {
             case .models: "cpu"
             case .writing: "textformat"
             case .waveform: "waveform"
+            case .practice: "mic"
             case .history: "clock.arrow.circlepath"
             }
         }
@@ -128,6 +130,7 @@ struct SettingsView: View {
             case .models: models
             case .writing: WritingSettings(typesLive: typesLive, canPaste: insertionMethod != TextInserter.Method.type.rawValue)
             case .waveform: WaveformSettings(model: model)
+            case .practice: PracticeView(model: model)
             case .history: history
             }
         }

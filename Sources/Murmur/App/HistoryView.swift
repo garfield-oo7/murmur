@@ -7,6 +7,7 @@ struct HistoryView: View {
     @State private var query = ""
     @State private var copied: Int?
     @State private var loaded = false
+    @State private var comparison: HistoryEntry?
 
     private var matching: [Int] {
         entries.indices.filter { index in
@@ -64,6 +65,9 @@ struct HistoryView: View {
             .padding(.horizontal, 16).padding(.vertical, 10)
         }
         .frame(minWidth: 390, idealWidth: 560, minHeight: 340, idealHeight: 560)
+        .sheet(item: $comparison) { entry in
+            CompareDictationView(actual: entry.text)
+        }
         .task(id: history.revision) {
             let snapshot = await history.entries()
             guard !Task.isCancelled else { return }
@@ -88,6 +92,7 @@ struct HistoryView: View {
                 }
                 Spacer()
                 if !entry.text.isEmpty {
+                    Button("Check wording…") { comparison = entry }.buttonStyle(.borderless)
                     Button {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(entry.text, forType: .string)

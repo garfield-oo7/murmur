@@ -21,6 +21,23 @@ final class DictationController {
     @ObservationIgnored var onStateChange: ((State) -> Void)?
     @ObservationIgnored var onIdle: (() -> Void)?
     private(set) var lastTranscript: String?
+
+    struct Sample {
+        let text: String
+        let engine: TranscriptionEngine.Kind
+        let latencyMs: Int
+    }
+
+    private var sampleReply: ((Sample) -> Void)?
+    var isPracticing: Bool { sampleReply != nil }
+
+    /// A practice result goes only to the requesting view. It never becomes a pending dictation.
+    func practice(start: () -> Void, receive: @escaping (Sample) -> Void) {
+        guard !isSuspended, state == .idle, !isPracticing else { return }
+        sampleReply = receive
+        start()
+        if state == .idle { sampleReply = nil }
+    }
     var recoverableText: String? {
         lastTranscript ?? history.recent.first(where: { !$0.text.isEmpty })?.text
     }
@@ -149,6 +166,7 @@ final class DictationController {
             startSession()
             return true
         case .finalizing:
+            guard !isPracticing else { return false }
             // Rapid chained press during finalization: queue it so it starts as soon as
             // the current dictation finishes instead of getting silently dropped.
             keyIsDown = true
@@ -314,10 +332,10 @@ final class DictationController {
                                        meter: meter, testAudio: testAudio)
         self.session = session
         destination = TextInserter.Destination(pid: targetApp?.processIdentifier)
-        let typer = insertsText && (typesLive ?? LiveTyper.isEnabled)
+        let typer = !isPracticing && insertsText && (typesLive ?? LiveTyper.isEnabled)
             ? LiveTyper(evidence: destination.evidence, suspendCancelKeys: suspendCancelKeys) : nil
         self.typer = typer
-        if typer != nil || (logsTranscripts && typesLive != false) {
+        if !isPracticing && wantsLiveText {
             session.onLiveText = { [weak self, weak session] settled, pending in
                 // Only while the key is held: the release writes the final text itself.
                 guard let self, let session, self.session === session, self.state != .finalizing else { return }
@@ -326,7 +344,7 @@ final class DictationController {
             }
         }
         // Also with live typing off, for the password-field check at release.
-        trackFocus(of: session, asksForTree: typer != nil)
+        if !isPracticing { trackFocus(of: session, asksForTree: typer != nil) }
         // The mic needs ~0.25 s to deliver audio; the sound and the bars coming alive
         // mean "go ahead and speak".
         session.onMicLive = { [weak self, weak session] in
@@ -379,13 +397,25 @@ final class DictationController {
         Task {
             guard await startTask?.value == true, self.session === session else { return }
             let app = self.targetApp
+            let sample = self.sampleReply
             let record = { (text: String, outcome: HistoryEntry.Outcome, error: String?) in
+                guard sample == nil else { return }
                 self.record(session, app: app, held: held, text: text, outcome: outcome, error: error,
                             insertionMs: outcome == .inserted ? Int((ContinuousClock.now - releasedAt) / .milliseconds(1)) : nil)
             }
             let text: String
             do {
                 let recognized = try await session.finish()
+                if let sample {
+                    guard self.session === session else { return }
+                    if !self.interruptedDuringFinish {
+                        sample(Sample(text: recognized, engine: session.finalEngine,
+                                      latencyMs: Int(session.timings.releaseToText / .milliseconds(1))))
+                    }
+                    self.pill.finished()
+                    self.reset()
+                    return
+                }
                 let destination = NSWorkspace.shared.frontmostApplication
                 if destination?.processIdentifier == app?.processIdentifier {
                     text = WritingPreferences.apply(recognized, bundleID: app?.bundleIdentifier, live: typer != nil)
@@ -622,6 +652,7 @@ final class DictationController {
     private func reset() {
         session = nil
         typer = nil
+        sampleReply = nil
         state = .idle
         if isSuspended { recognizer.release() }
         focusTask?.cancel()
