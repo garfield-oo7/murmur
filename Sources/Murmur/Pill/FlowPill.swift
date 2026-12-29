@@ -2,7 +2,7 @@ import AppKit
 import MurmurCore
 import SwiftUI
 
-/// A nonactivating indicator. Only hands-free controls can receive clicks.
+/// A nonactivating indicator. Only hands-free and recovery controls receive clicks.
 @Observable
 final class FlowPill {
     enum Phase: Equatable {
@@ -12,6 +12,8 @@ final class FlowPill {
         case transcribing
         case cancelled
         case failed
+        case recoverable
+        case copied
     }
 
     static let enabledKey = "showPill"
@@ -22,6 +24,7 @@ final class FlowPill {
     private(set) var placement = PillPlacement.Position.bottom
     @ObservationIgnored var onFinish: (() -> Void)?
     @ObservationIgnored var onCancel: (() -> Void)?
+    @ObservationIgnored private var recoveryText: String?
 
     @ObservationIgnored private var panel: NSPanel?
     @ObservationIgnored private var hideTask: Task<Void, Never>?
@@ -48,7 +51,8 @@ final class FlowPill {
     }
 
     func preview(_ position: PillPlacement.Position) {
-        guard phase == .hidden || phase == .preview else { return }
+        guard phase == .hidden || phase == .preview || phase == .recoverable || phase == .copied else { return }
+        recoveryText = nil
         placement = position
         handsFree = false
         field = nil
@@ -60,6 +64,8 @@ final class FlowPill {
     // MARK: Events from the dictation controller
 
     func listening() {
+        recoveryText = nil
+        if phase == .recoverable || phase == .copied || phase == .preview { finished() }
         guard isEnabled else { return }
         hideTask?.cancel()
         field = nil
@@ -99,6 +105,7 @@ final class FlowPill {
     }
 
     func finished() {
+        recoveryText = nil
         hide(after: .zero)
     }
 
@@ -108,15 +115,27 @@ final class FlowPill {
         hide(after: .milliseconds(350))
     }
 
-    func failed() {
+    func failed(available text: String? = nil) {
         guard isEnabled else { return }
         if phase == .hidden {
             placement = Self.selectedPosition
             field = nil
         }
+        handsFree = false
+        recoveryText = text?.isEmpty == false ? text : nil
+        phase = recoveryText == nil ? .failed : .recoverable
         show()
-        phase = .failed
-        hide(after: .milliseconds(700))
+        hide(after: phase == .recoverable ? .seconds(8) : .milliseconds(700))
+    }
+
+    func copyRecoveredText(to pasteboard: NSPasteboard = .general) {
+        guard phase == .recoverable, let text = recoveryText else { return }
+        pasteboard.clearContents()
+        guard pasteboard.setString(text, forType: .string) else { return }
+        recoveryText = nil
+        phase = .copied
+        show()
+        hide(after: .milliseconds(850))
     }
 
     // MARK: Window
@@ -145,10 +164,12 @@ final class FlowPill {
         hideTask?.cancel()
         awaitingField?.cancel()
         awaitingField = nil
-        panel?.ignoresMouseEvents = true
+        if phase != .recoverable || delay == .zero { panel?.ignoresMouseEvents = true }
         hideTask = Task {
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled else { return }
+            panel?.ignoresMouseEvents = true
+            recoveryText = nil
             phase = .hidden
             // Let the collapse animation finish before removing the window.
             try? await Task.sleep(for: .milliseconds(300))
@@ -162,7 +183,9 @@ final class FlowPill {
     /// Room for the capsule, its shadow and its shake; the panel is transparent and ignores
     /// the mouse, so the empty part is invisible.
     private static let margin: CGFloat = 14
-    private var capsuleSize: CGSize { CGSize(width: handsFree ? 178 : 106, height: 40) }
+    var capsuleSize: CGSize {
+        CGSize(width: phase == .recoverable ? 212 : handsFree ? 178 : 106, height: 40)
+    }
     private var panelSize: CGSize {
         CGSize(width: capsuleSize.width + 2 * Self.margin, height: capsuleSize.height + 2 * Self.margin)
     }
@@ -193,7 +216,8 @@ final class FlowPill {
         guard let screen = onField ?? NSScreen.main ?? NSScreen.screens.first else { return }
         let capsule = PillPlacement.origin(capsule: capsuleSize, field: field, screen: screen.visibleFrame, position: placement)
         let origin = CGPoint(x: capsule.x - Self.margin, y: capsule.y - Self.margin)
-        if case .listening = phase { panel.ignoresMouseEvents = !handsFree } else { panel.ignoresMouseEvents = true }
+        if case .listening = phase { panel.ignoresMouseEvents = !handsFree }
+        else { panel.ignoresMouseEvents = phase != .recoverable }
         let frame = CGRect(origin: origin, size: panelSize)
         if panel.frame != frame { panel.setFrame(frame, display: true) }
     }
@@ -220,29 +244,42 @@ struct PillView: View {
         case .transcribing: "Finishing dictation"
         case .cancelled: "Cancelled"
         case .failed: "Dictation failed"
+        case .recoverable: "Text ready to copy"
+        case .copied: "Copied"
         }
     }
 
     var body: some View {
         HStack(spacing: 8) {
-            if pill.handsFree {
-                control("Cancel dictation", symbol: "xmark", primary: false) { pill.onCancel?() }
-            }
-            indicator
-                .frame(width: 82, height: 26)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(label)
-            if pill.handsFree {
-                control("Finish dictation", symbol: "checkmark", primary: true) { pill.onFinish?() }
+            if pill.phase == .recoverable {
+                Text("Text ready").font(.callout.weight(.medium))
+                Button { pill.copyRecoveredText() } label: {
+                    Label("Copy", systemImage: "doc.on.doc")
+                        .font(.callout.weight(.semibold)).foregroundStyle(.black)
+                        .padding(.horizontal, 10).frame(height: 28)
+                        .background(.mint, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Copy finished dictation")
+                control("Dismiss", symbol: "xmark", primary: false) { pill.finished() }
+            } else {
+                if pill.handsFree {
+                    control("Cancel dictation", symbol: "xmark", primary: false) { pill.onCancel?() }
+                }
+                indicator
+                    .frame(width: 82, height: 26)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(label)
+                if pill.handsFree {
+                    control("Finish dictation", symbol: "checkmark", primary: true) { pill.onFinish?() }
+                }
             }
         }
-        .frame(width: pill.handsFree ? 178 : 106, height: 40)
+        .frame(width: pill.capsuleSize.width, height: pill.capsuleSize.height)
         .background {
-            Capsule()
-                .fill(solid ? AnyShapeStyle(Color.black) : AnyShapeStyle(.ultraThinMaterial))
-                .overlay(Capsule().fill(tint.opacity(solid ? 1 : 0.82)))
-                .overlay(Capsule().strokeBorder(.white.opacity(0.2), lineWidth: 0.65))
-                .environment(\.colorScheme, .dark)
+            Capsule(style: .circular)
+                .fill(tint.opacity(solid ? 1 : 0.95))
+                .overlay(Capsule(style: .circular).strokeBorder(.white.opacity(0.2), lineWidth: 0.65))
                 .shadow(color: .black.opacity(0.26), radius: 7, y: 3)
         }
         .foregroundStyle(.white)
@@ -255,6 +292,7 @@ struct PillView: View {
     @ViewBuilder private var indicator: some View {
         switch pill.phase {
         case .failed: Label("Failed", systemImage: "exclamationmark.circle").font(.callout.weight(.medium))
+        case .copied: Label("Copied", systemImage: "checkmark").font(.callout.weight(.medium))
         case .cancelled: Label("Cancelled", systemImage: "xmark").font(.caption.weight(.medium))
         default:
             TimelineView(.animation(minimumInterval: reduceMotion ? 0.15 : 1 / 30, paused: !isVisible)) { context in

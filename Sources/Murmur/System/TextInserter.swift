@@ -78,6 +78,7 @@ enum TextInserter {
 
         let waitStart = ContinuousClock.now
         await waitForModifierRelease(holding: hotkey)
+        try Task.checkCancellation()
         let modifierWait = ContinuousClock.now - waitStart
         let app = NSWorkspace.shared.frontmostApplication?.localizedName ?? "?"
 
@@ -232,6 +233,7 @@ enum TextInserter {
             let saved = carried ?? snapshot(pasteboard)
             carried = nil
             let target = try await checkedField(for: text, evidence: evidence)
+            try Task.checkCancellation()
             switch WriteSafety.clipboardStep(changed: pasteboard.changeCount != change, retried: retried) {
             case .write:
                 try write(target.text, to: pasteboard, restoring: saved)
@@ -324,6 +326,7 @@ enum TextInserter {
             } else {
                 guard !IsSecureEventInputEnabled() else { throw Failure.secureInput }
             }
+            try Task.checkCancellation()
             postText(Array(chunk.utf16), source: source)
             typed += chunk.count
             try? await Task.sleep(for: .milliseconds(5))
@@ -336,6 +339,7 @@ enum TextInserter {
     /// Sets the selected text of the field just checked, off the main actor. A field that
     /// didn't answer may or may not have taken the text, so that is never retried as a paste.
     private static func setSelectedText(_ text: String, in field: Field?) async throws {
+        try Task.checkCancellation()
         guard let field else { throw Failure.accessibilityRejected(.noValue) }
         guard !IsSecureEventInputEnabled() else { throw Failure.secureInput }
         let result = await Task.detached { () -> AXError in
@@ -534,7 +538,7 @@ enum TextInserter {
     private static func waitForModifierRelease(holding hotkey: CGEventFlags) async {
         let modifiers: CGEventFlags = [.maskAlternate, .maskControl, .maskShift, .maskCommand]
         let start = ContinuousClock.now
-        while true {
+        while !Task.isCancelled {
             let held = CGEventSource.flagsState(.combinedSessionState).intersection(modifiers)
             let limit: Duration = hotkey.isSuperset(of: held) ? .milliseconds(50) : .milliseconds(500)
             guard !held.isEmpty, ContinuousClock.now - start < limit else { return }

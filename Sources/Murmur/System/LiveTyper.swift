@@ -28,6 +28,7 @@ final class LiveTyper {
     private struct Placed {
         /// The frontmost app at the first write.
         let pid: pid_t?
+        let takesSelections: Bool
         var field: TextInserter.Field
         /// A space before the words, decided at the first write.
         let space: String
@@ -63,7 +64,7 @@ final class LiveTyper {
     private let source = TextInserter.makePrivateSource()
     private static let log = Logger(subsystem: "io.github.garfield-oo7.Murmur", category: "live")
 
-    /// `suspendCancelKeys`: turns the ⌫ and Esc hotkeys off (true) and back on around Murmur's own ⌫.
+    /// `suspendCancelKeys`: temporarily disables the restart key around Murmur’s own ⌫.
     init(evidence: TextInserter.Evidence, suspendCancelKeys: @escaping (Bool) -> Void) {
         self.evidence = evidence
         self.suspendCancelKeys = suspendCancelKeys
@@ -181,7 +182,8 @@ final class LiveTyper {
                 Self.log.notice("not typing live: focus moved (\(TextInserter.describe(now), privacy: .public))")
                 return
             }
-            self.placed = Placed(pid: target.pid, field: field, space: String(target.text.dropLast(text.count)),
+            self.placed = Placed(pid: target.pid, takesSelections: target.pid.map(Self.takesSelections) == true,
+                                 field: field, space: String(target.text.dropLast(text.count)),
                                  typed: "", anchor: anchor)
             if let reason = await apply(LiveEdit.edit(from: "", to: target.text)) {
                 live = false
@@ -196,7 +198,9 @@ final class LiveTyper {
             let target = text.isEmpty ? "" : current.space + text
             let planned = LiveEdit.reconcileEdit(from: current.typed, to: target)
             guard !planned.isEmpty else { return }
-            switch await refusal(current, checkingCaret: planned.deleting > 0) {
+            // An append after the user moved the caret in the same field lands in the wrong sentence.
+            let checkCaret = planned.deleting > 0 || current.takesSelections
+            switch await refusal(current, checkingCaret: checkCaret) {
             case nil:
                 guard live, let updated = placed else { return }
                 let updatedTarget = text.isEmpty ? "" : updated.space + text
@@ -269,7 +273,7 @@ final class LiveTyper {
     /// in the field: `target`, or, where nothing was touched, the live words, for `apply` to finish.
     /// Returns why it had to stop, nil otherwise.
     private func replaceChangedWords(with target: String) async -> String? {
-        guard Self.replacesOnlyChangedWords, !target.isEmpty, let placed, let pid = placed.pid, Self.takesSelections(pid) else { return nil }
+        guard Self.replacesOnlyChangedWords, !target.isEmpty, let placed, placed.takesSelections else { return nil }
         // Adding words at the end needs no selection.
         guard LiveEdit.reconcileEdit(from: placed.typed, to: target).deleting > 0 else { return nil }
         let box = Box(typer: self)

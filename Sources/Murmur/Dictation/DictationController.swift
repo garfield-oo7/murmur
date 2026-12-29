@@ -27,15 +27,16 @@ final class DictationController {
 
     func pasteLast(holding modifiers: CGEventFlags = []) {
         guard !isSuspended, state == .idle, let text = recoverableText else { return }
+        interruptedDuringFinish = false
         state = .finalizing
         lastError = nil
         Task {
             defer { reset() }
-            guard !isSuspended else { return }
+            guard !interruptedDuringFinish else { return }
             do {
-                try await TextInserter.insert(text, holding: modifiers, releasedAt: .now, evidence: .init())
+                try await insert(text, holding: modifiers, releasedAt: .now, evidence: .init())
             } catch {
-                fail(message: error.localizedDescription)
+                if !interruptedDuringFinish { fail(message: error.localizedDescription, available: text) }
             }
         }
     }
@@ -68,6 +69,10 @@ final class DictationController {
 
     private let embedded: Bool
     private(set) var isSuspended = false
+    private var interruptedDuringFinish = false
+    @ObservationIgnored private var pendingWrite: Task<Void, Error>?
+    typealias Writer = @MainActor (String, CGEventFlags, ContinuousClock.Instant, TextInserter.Evidence) async throws -> Void
+    @ObservationIgnored var writeText: Writer = TextInserter.insert
 
     init(embedded: Bool = false, history: DictationHistory = DictationHistory()) {
         self.embedded = embedded
@@ -80,7 +85,13 @@ final class DictationController {
         isSuspended = suspended
         guard suspended else { return }
         pendingPress = nil
+        if state == .finalizing {
+            interruptedDuringFinish = true
+            typer?.abort()
+            pendingWrite?.cancel()
+        }
         if state == .starting || state == .listening { cancel(quietly: true) }
+        if pill.phase != .hidden { pill.finished() }
         spareMicrophone.release()
         spares.release()
         if state == .idle { recognizer.release() }
@@ -267,6 +278,7 @@ final class DictationController {
     func clearHistory() {
         history.clear()
         lastTranscript = nil
+        if pill.phase == .recoverable { pill.finished() }
         invalidateWordModel()
     }
 
@@ -288,6 +300,7 @@ final class DictationController {
     }
 
     private func startSession() {
+        interruptedDuringFinish = false
         pressedAt = .now
         state = .starting
         lastError = nil
@@ -388,6 +401,15 @@ final class DictationController {
                 return
             }
             self.logTimings(session.timings, held: held)
+            if self.interruptedDuringFinish || self.isSuspended {
+                if !text.isEmpty {
+                    self.lastTranscript = text
+                    record(text, .notInserted, "Voice typing paused before insertion.")
+                }
+                self.pill.finished()
+                self.reset()
+                return
+            }
             if text.isEmpty {
                 Self.log.notice("no speech recognized")
             } else {
@@ -413,7 +435,7 @@ final class DictationController {
                     failureMessage = message
                     await self.logLanded(text, pid: app?.processIdentifier)
                 case .nothingTyped where !text.isEmpty && self.insertsText:
-                    try await self.insert(text, releasedAt: releasedAt)
+                    try await self.insert(text, holding: self.hotkeyModifiers, releasedAt: releasedAt, evidence: self.evidence)
                     record(text, .inserted, nil)
                     didInsert = true
                     await self.logLanded(text, pid: app?.processIdentifier)
@@ -421,11 +443,13 @@ final class DictationController {
                     if !text.isEmpty { record(text, .notInserted, nil) }
                 }
                 if self.session === session {
-                    if let failureMessage {
+                    if self.interruptedDuringFinish {
+                        self.reset()
+                    } else if let failureMessage {
                         // Never play happy "Pop" when text did not land; warn immediately.
                         // A press that is already waiting still starts: its words would be lost.
                         let waiting = self.pendingPress
-                        self.fail(message: failureMessage)
+                        self.fail(message: failureMessage, available: text)
                         self.pendingPress = waiting
                         self.reset()
                     } else {
@@ -435,9 +459,12 @@ final class DictationController {
                     }
                 }
             } catch {
-                record(text, .notInserted, error.localizedDescription)
+                record(text, .notInserted, self.interruptedDuringFinish ? "Voice typing paused before insertion." : error.localizedDescription)
                 if self.session === session {
-                    if let error = error as? DictationError { self.fail(error) } else { self.fail(message: error.localizedDescription) }
+                    if !self.interruptedDuringFinish {
+                        self.fail(message: error.localizedDescription, available: text)
+                        if let error = error as? DictationError { self.onError?(error) }
+                    }
                     self.reset()
                 }
             }
@@ -524,9 +551,17 @@ final class DictationController {
 
     // MARK: Helpers
 
-    private func insert(_ text: String, releasedAt: ContinuousClock.Instant) async throws {
+    private func insert(_ text: String, holding: CGEventFlags, releasedAt: ContinuousClock.Instant,
+                        evidence: TextInserter.Evidence) async throws {
+        guard !interruptedDuringFinish && !isSuspended else { throw CancellationError() }
+        let write = Task { [writeText] in
+            try Task.checkCancellation()
+            try await writeText(text, holding, releasedAt, evidence)
+        }
+        pendingWrite = write
+        defer { pendingWrite = nil }
         do {
-            try await TextInserter.insert(text, holding: hotkeyModifiers, releasedAt: releasedAt, evidence: evidence)
+            try await write.value
         } catch TextInserter.Failure.notTrusted {
             throw DictationError.accessibilityNotAllowed
         }
@@ -585,6 +620,7 @@ final class DictationController {
         session = nil
         typer = nil
         state = .idle
+        if isSuspended { recognizer.release() }
         focusTask?.cancel()
         if let pending = pendingPress, keyIsDown {
             pendingPress = nil
@@ -617,11 +653,11 @@ final class DictationController {
         onError?(error)
     }
 
-    private func fail(message: String) {
+    private func fail(message: String, available text: String? = nil) {
         pendingPress = nil
         lastError = message
         Sound.cancel.play()
-        pill.failed()
+        pill.failed(available: text)
     }
 
     private func logTimings(_ t: DictationSession.Timings, held: Duration) {

@@ -47,6 +47,39 @@ import Testing
         keys.stop()
     }
 
+    @Test(arguments: [false, true])
+    func meetingDiscardsQueuedAndInFlightPastes(evenIfWriting: Bool) async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = HistoryFile(url: folder.appending(path: "example.jsonl"))
+        try file.append(HistoryEntry(heard: "Hello", text: "Hello", outcome: .notInserted))
+        let controller = DictationController(embedded: true, history: DictationHistory(file: file))
+        var started = false
+        var written: [String] = []
+        controller.writeText = { text, _, _, _ in
+            started = true
+            try await Task.sleep(for: .milliseconds(50))
+            written.append(text)
+        }
+        controller.pasteLast()
+        #expect(controller.state == .finalizing)
+        let deadline = ContinuousClock.now + .seconds(2)
+        if evenIfWriting {
+            while !started && ContinuousClock.now < deadline { await Task.yield() }
+            #expect(started)
+        }
+        controller.setSuspended(true)
+        controller.setSuspended(false)
+        while controller.state != .idle && ContinuousClock.now < deadline { await Task.yield() }
+        #expect(controller.state == .idle)
+        #expect(controller.lastError == nil)
+        #expect(controller.recoverableText == "Hello")
+        #expect(written.isEmpty)
+        controller.pasteLast()
+        while controller.state != .idle && ContinuousClock.now < deadline { await Task.yield() }
+        #expect(written == ["Hello"])
+    }
+
     @Test func historyKeepsFinishTimeSeparateFromRecognitionAndClearsInOrder() async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
