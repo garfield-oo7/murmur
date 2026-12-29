@@ -3,7 +3,7 @@ import Foundation
 import Speech
 import Synchronization
 import Testing
-@testable import Murmur
+@testable import MurmurKit
 
 // No microphone: a plain thread plays the audio thread's part.
 

@@ -75,7 +75,7 @@ final class DictationSession {
     private let meter: LevelMeter?
 
     init(pressedAt: ContinuousClock.Instant, engine: TranscriptionEngine.Kind = .current,
-         vocabulary: Vocabulary = .load(), translatesHindi: Bool = UserDefaults.standard.bool(forKey: HindiTranslation.key),
+         vocabulary: Vocabulary = .load(), translatesHindi: Bool = MurmurPreferences.shared.bool(forKey: HindiTranslation.key),
          recognizer: PersistentRecognizer? = nil, spares: SpareRecognizers? = nil, spareMicrophone: SpareMicrophone? = nil,
          wordModel: WordModel? = nil,
          meter: LevelMeter? = nil, testAudio: URL? = nil) {

@@ -59,7 +59,7 @@ enum TextInserter {
 
     static let methodKey = "insertionMethod"
     static var method: Method {
-        UserDefaults.standard.string(forKey: methodKey).flatMap(Method.init) ?? .paste
+        MurmurPreferences.shared.string(forKey: methodKey).flatMap(Method.init) ?? .paste
     }
 
     private static let log = Logger(subsystem: "io.github.garfield-oo7.Murmur", category: "insert")

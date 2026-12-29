@@ -2,7 +2,7 @@ import AppKit
 import AVFoundation
 import Foundation
 import Testing
-@testable import Murmur
+@testable import MurmurKit
 
 /// Stands in for `EngineSource`, so that no test opens an audio engine.
 @MainActor private final class FakeMicrophone: SpareSource {

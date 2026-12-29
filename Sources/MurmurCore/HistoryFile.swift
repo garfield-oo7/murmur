@@ -26,9 +26,12 @@ public struct HistoryEntry: Codable, Equatable, Sendable, Identifiable {
     public var heldSeconds: Double
     /// Key release to final text.
     public var latencyMs: Int
+    /// Key release through completed insertion, unavailable in older entries and failed attempts.
+    public var insertionMs: Int?
 
     public init(date: Date = .now, app: String? = nil, bundleID: String? = nil, heard: String, text: String,
-                outcome: Outcome, error: String? = nil, heldSeconds: Double = 0, latencyMs: Int = 0) {
+                outcome: Outcome, error: String? = nil, heldSeconds: Double = 0, latencyMs: Int = 0,
+                insertionMs: Int? = nil) {
         self.date = date
         self.app = app
         self.bundleID = bundleID
@@ -38,6 +41,7 @@ public struct HistoryEntry: Codable, Equatable, Sendable, Identifiable {
         self.error = error
         self.heldSeconds = heldSeconds
         self.latencyMs = latencyMs
+        self.insertionMs = insertionMs
     }
 }
 

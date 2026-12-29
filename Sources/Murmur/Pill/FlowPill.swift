@@ -33,7 +33,7 @@ final class FlowPill {
     }
 
     var isEnabled: Bool {
-        UserDefaults.standard.object(forKey: Self.enabledKey) as? Bool ?? true
+        MurmurPreferences.shared.object(forKey: Self.enabledKey) as? Bool ?? true
     }
 
     // MARK: Events from the dictation controller

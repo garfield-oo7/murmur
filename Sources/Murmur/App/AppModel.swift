@@ -7,7 +7,8 @@ final class AppModel {
     let permissions = Permissions()
     let speechModel = SpeechModel()
     let hotkey = HotkeyManager()
-    let dictation = DictationController()
+    let dictation: DictationController
+    let embedded: Bool
     let launchAtLogin = LaunchAtLogin()
     @ObservationIgnored private(set) lazy var status = StatusBroadcaster(dictation: dictation)
 
@@ -15,20 +16,34 @@ final class AppModel {
     // launched in the background doesn't reliably get scene windows on screen.
     @ObservationIgnored private var setupWindow: NSWindow?
     @ObservationIgnored private var settingsWindow: NSWindow?
+    @ObservationIgnored private var historyWindow: NSWindow?
 
-    init() {
-        hotkey.onPress = { [dictation, hotkey] in dictation.keyDown(holding: hotkey.shortcut.eventFlags) }
+    init(embedded: Bool = false) {
+        self.embedded = embedded
+        dictation = DictationController(embedded: embedded)
+        hotkey.onPress = { [dictation, weak hotkey] in dictation.keyDown(holding: hotkey?.shortcut.eventFlags ?? []) }
         hotkey.onRelease = { [dictation] in dictation.keyUp() }
         hotkey.onCancel = { [dictation] in dictation.cancel() }
         hotkey.onRestart = { [dictation] in dictation.restart() }
-        dictation.suspendCancelKeys = { [hotkey] in hotkey.suspendCancelKeys($0) }
+        dictation.suspendCancelKeys = { [weak hotkey] in hotkey?.suspendCancelKeys($0) }
         dictation.onError = { [weak self] error in
             switch error {
             case .microphoneNotAllowed, .modelNotInstalled, .accessibilityNotAllowed: self?.showSetup()
             case .noMicrophone, .microphoneStuck: break
             }
         }
-        hotkey.register()
+        if !embedded { hotkey.register() }
+    }
+
+    func shutDown() {
+        hotkey.stop()
+        dictation.setSuspended(true)
+        setupWindow?.close()
+        settingsWindow?.close()
+        historyWindow?.close()
+        setupWindow = nil
+        settingsWindow = nil
+        historyWindow = nil
     }
 
     func showSetup() {
@@ -51,8 +66,17 @@ final class AppModel {
         settingsWindow?.makeKeyAndOrderFront(nil)
     }
 
+    func showHistory() {
+        if historyWindow == nil {
+            historyWindow = Self.makeWindow(HistoryView(history: dictation.history), title: "Dictation History")
+            historyWindow?.styleMask.insert(.resizable)
+        }
+        NSApp.activate()
+        historyWindow?.makeKeyAndOrderFront(nil)
+    }
+
     private static func makeWindow(_ view: some View, title: String) -> NSWindow {
-        let window = NSWindow(contentViewController: NSHostingController(rootView: view))
+        let window = NSWindow(contentViewController: NSHostingController(rootView: view.defaultAppStorage(MurmurPreferences.shared)))
         window.title = title
         window.styleMask = [.titled, .closable]
         window.isReleasedWhenClosed = false

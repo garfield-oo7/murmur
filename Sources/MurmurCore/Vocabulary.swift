@@ -85,7 +85,8 @@ public struct Vocabulary: Sendable {
 
     /// Bundled list plus the user's file, cached by path + mtime + size + inode.
     public static func load(userFile: URL = userFileURL) -> Vocabulary {
-        let bundled = Bundle.main.url(forResource: "Vocabulary", withExtension: "txt")
+        let bundled = Bundle.main.url(forResource: "MurmurVocabulary", withExtension: "txt")
+            ?? Bundle.main.url(forResource: "Vocabulary", withExtension: "txt")
             ?? Bundle.module.url(forResource: "Vocabulary", withExtension: "txt")
         let key = CacheKey(bundled: bundled.map(FileStamp.measure), user: FileStamp.measure(userFile))
         if let cached = cache.withLock({ $0?.key == key ? $0?.vocabulary : nil }) {

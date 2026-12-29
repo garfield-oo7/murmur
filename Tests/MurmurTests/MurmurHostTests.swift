@@ -1,0 +1,68 @@
+import Foundation
+import MurmurCore
+import Testing
+@testable import MurmurKit
+
+@MainActor struct MurmurHostTests {
+    @Test func aHostStaysDormantUntilOptIn() {
+        let host = MurmurHost()
+        host.setMeetingActive(true)
+        host.setMeetingActive(false)
+        host.stop()
+        #expect(!host.isRunning)
+        #expect(!host.isDictating)
+        #expect(host.unavailableReason == nil)
+    }
+
+    @Test func twoHostsCannotClaimTheSameMicrophoneAndShortcut() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try withExtendedLifetime(#require(DictationOwnership(directory: folder))) {
+            #expect(DictationOwnership(directory: folder) == nil)
+        }
+        #expect(DictationOwnership(directory: folder) != nil)
+    }
+
+    @Test func incomingMeetingBlocksPressesEvenWithAFileSource() {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let history = DictationHistory(file: HistoryFile(url: folder.appending(path: "example.jsonl")))
+        let controller = DictationController(embedded: true, history: history)
+        controller.testAudio = folder.appending(path: "never-opened.wav")
+        controller.setSuspended(true)
+        #expect(!controller.keyDown())
+        #expect(controller.state == .idle)
+        #expect(controller.lastError == nil)
+        controller.setSuspended(false)
+        #expect(!controller.isSuspended)
+    }
+
+    @Test func hiddenRecorderCannotReregisterDuringAMeeting() {
+        let keys = HotkeyManager()
+        keys.setEnabled(false)
+        keys.suspend()
+        keys.resume()
+        #expect(!keys.isRegistered)
+        #expect(!keys.change(to: .default))
+        keys.stop()
+    }
+
+    @Test func historyKeepsFinishTimeSeparateFromRecognitionAndClearsInOrder() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = HistoryFile(url: folder.appending(path: "history.jsonl"))
+        let legacy = HistoryEntry(heard: "Hello", text: "Hello", outcome: .inserted, latencyMs: 75)
+        try file.append(legacy)
+        let history = DictationHistory(file: file)
+        #expect(history.recent.first?.insertionMs == nil)
+        let newer = HistoryEntry(heard: "test", text: "Test", outcome: .inserted, latencyMs: 45, insertionMs: 79)
+        try file.append(newer)
+        let entries = await history.entries()
+        #expect(entries.count == 2)
+        #expect(entries.last?.latencyMs == 45)
+        #expect(entries.last?.insertionMs == 79)
+        history.clear()
+        #expect(await history.entries().isEmpty)
+        #expect(history.recent.isEmpty)
+    }
+}

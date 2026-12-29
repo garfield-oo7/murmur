@@ -15,7 +15,7 @@ nonisolated enum Microphone {
     static let systemDefault = "system"
 
     static var choice: String {
-        UserDefaults.standard.string(forKey: defaultsKey) ?? automatic
+        MurmurPreferences.shared.string(forKey: defaultsKey) ?? automatic
     }
 
     static var available: [AVCaptureDevice] {

@@ -2,15 +2,14 @@ import AppKit
 import os
 import SwiftUI
 
-@main
-enum Main {
-    static func main() {
+public enum MurmurApplication {
+    public static func run() {
         // Command-line tools (--transcribe, --unregister-login-item) run and exit;
         // otherwise start the menu bar app.
         if CommandLineTool.runIfRequested() { return }
-        guard SingleInstance.claim() else { return }
+        guard SingleInstance.claim(), let ownership = DictationOwnership() else { return }
         LiveTyper.migrate()
-        MurmurApp.main()
+        withExtendedLifetime(ownership) { MurmurApp.main() }
     }
 }
 

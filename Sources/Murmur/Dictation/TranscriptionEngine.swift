@@ -42,7 +42,7 @@ enum TranscriptionEngine {
 
         static let key = "recognitionEngine"
         static var current: Kind {
-            UserDefaults.standard.string(forKey: key).flatMap(Kind.init) ?? .speech
+            MurmurPreferences.shared.string(forKey: key).flatMap(Kind.init) ?? .speech
         }
     }
 

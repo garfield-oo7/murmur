@@ -45,11 +45,26 @@ final class DictationController {
     /// The next dictation's microphone, opened while idle but not started.
     @ObservationIgnored let spareMicrophone = SpareMicrophone()
     @ObservationIgnored let pill: FlowPill
-    let history = DictationHistory()
+    let history: DictationHistory
 
-    init() {
+    private let embedded: Bool
+    private(set) var isSuspended = false
+
+    init(embedded: Bool = false, history: DictationHistory = DictationHistory()) {
+        self.embedded = embedded
+        self.history = history
         pill = FlowPill(meter: meter)
         spareMicrophone.onInvalidated = { [weak self] in Task { await self?.prepareSpare() } }
+    }
+
+    func setSuspended(_ suspended: Bool) {
+        isSuspended = suspended
+        guard suspended else { return }
+        pendingPress = nil
+        if state == .starting || state == .listening { cancel(quietly: true) }
+        spareMicrophone.release()
+        spares.release()
+        if state == .idle { recognizer.release() }
     }
 
     private struct PendingPress {
@@ -89,6 +104,7 @@ final class DictationController {
     /// finalization completes; false if rejected (so the hotkey manager doesn't enter held state).
     @discardableResult
     func keyDown(holding modifiers: CGEventFlags = []) -> Bool {
+        guard !isSuspended else { return false }
         guard testAudio != nil || AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
             fail(.microphoneNotAllowed)
             return false
@@ -220,16 +236,35 @@ final class DictationController {
     /// How the user writes, from their own dictation history; it only breaks ties in `.voted`.
     private var wordModel: WordModel?
     private var wordModelBuilt: ContinuousClock.Instant?
+    @ObservationIgnored private var wordModelTask: Task<Void, Never>?
+
+    func invalidateWordModel() {
+        wordModelTask?.cancel()
+        wordModelTask = nil
+        wordModel = nil
+        wordModelBuilt = nil
+    }
+
+    func clearHistory() {
+        history.clear()
+        lastTranscript = nil
+        invalidateWordModel()
+    }
 
     /// Rebuilds the word model in the background, at most twice a day. The dictation being started
     /// uses the one already there.
     func refreshWordModel() {
-        guard TranscriptionEngine.Kind.current == .voted, wordModelBuilt.map({ .now - $0 > .seconds(12 * 3600) }) ?? true else { return }
+        guard history.isEnabled, TranscriptionEngine.Kind.current == .voted else { return invalidateWordModel() }
+        guard wordModelBuilt.map({ .now - $0 > .seconds(12 * 3600) }) ?? true else { return }
         wordModelBuilt = .now
-        Task {
-            wordModel = await Task.detached(priority: .utility) {
-                WordModel(texts: HistoryFile().load().filter { $0.outcome == .inserted }.map(\.text))
+        wordModelTask = Task { [weak self, history] in
+            let entries = await history.entries()
+            guard !Task.isCancelled else { return }
+            let model = await Task.detached(priority: .utility) {
+                WordModel(texts: entries.filter { $0.outcome == .inserted }.map(\.text))
             }.value
+            guard !Task.isCancelled, history.isEnabled, TranscriptionEngine.Kind.current == .voted else { return }
+            self?.wordModel = model
         }
     }
 
@@ -312,7 +347,8 @@ final class DictationController {
             guard await startTask?.value == true, self.session === session else { return }
             let app = self.targetApp
             let record = { (text: String, outcome: HistoryEntry.Outcome, error: String?) in
-                self.record(session, app: app, held: held, text: text, outcome: outcome, error: error)
+                self.record(session, app: app, held: held, text: text, outcome: outcome, error: error,
+                            insertionMs: outcome == .inserted ? Int((ContinuousClock.now - releasedAt) / .milliseconds(1)) : nil)
             }
             let text: String
             do {
@@ -381,7 +417,7 @@ final class DictationController {
                 }
             }
             // Pick up vocabulary edits for next time (no-op if unchanged and still idle).
-            if self.state == .idle, TranscriptionEngine.Kind.current == .dictation {
+            if !self.isSuspended, self.state == .idle, TranscriptionEngine.Kind.current == .dictation {
                 await self.recognizer.prepare(vocabulary: .load())
             }
         }
@@ -480,12 +516,12 @@ final class DictationController {
     }
 
     private func record(_ session: DictationSession, app: NSRunningApplication?, held: Duration,
-                        text: String, outcome: HistoryEntry.Outcome, error: String?) {
+                        text: String, outcome: HistoryEntry.Outcome, error: String?, insertionMs: Int?) {
         history.record(HistoryEntry(
             app: app?.localizedName, bundleID: app?.bundleIdentifier,
             heard: session.heard, text: text, outcome: outcome, error: error,
             heldSeconds: held / .seconds(1),
-            latencyMs: Int(session.timings.releaseToText / .milliseconds(1))))
+            latencyMs: Int(session.timings.releaseToText / .milliseconds(1)), insertionMs: insertionMs))
     }
 
     /// Whether a dictation shows or types its words while they are spoken.
@@ -495,7 +531,7 @@ final class DictationController {
     /// at launch, when a dictation ends and when the engine changes. A press that comes first, or
     /// after a vocabulary or live-typing change, builds its own as before.
     func prepareSpare() async {
-        guard SpareRecognizers.isOn else {
+        guard !embedded, !isSuspended, SpareRecognizers.isOn else {
             spareMicrophone.release()
             return spares.release()
         }
@@ -535,7 +571,7 @@ final class DictationController {
     /// Nothing but quitting ends a stuck mic opening, so Murmur reopens itself once it has been
     /// idle for a while. Not if that would lose the last text, which the menu then has alone.
     private func relaunchIfMicrophoneStuck() {
-        guard EngineSource.hasStuckOpening else { return }
+        guard !embedded, EngineSource.hasStuckOpening else { return }
         relaunchTask?.cancel()
         relaunchTask = Task {
             try? await Task.sleep(for: .seconds(30))
@@ -588,7 +624,7 @@ enum Sound: String {
     case cancel = "Funk"
 
     func play() {
-        guard UserDefaults.standard.object(forKey: "playSounds") as? Bool ?? true else { return }
+        guard MurmurPreferences.shared.object(forKey: "playSounds") as? Bool ?? true else { return }
         NSSound(named: rawValue)?.play()
     }
 }

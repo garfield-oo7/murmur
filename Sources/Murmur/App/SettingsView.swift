@@ -20,6 +20,7 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
+            if !model.embedded {
             Toggle("Open Murmur at login", isOn: Binding(
                 get: { model.launchAtLogin.isEnabled },
                 set: { model.launchAtLogin.set($0) }
@@ -32,6 +33,7 @@ struct SettingsView: View {
             }
             if let error = model.launchAtLogin.lastError {
                 Text(error).font(.caption).foregroundStyle(.red)
+            }
             }
             LabeledContent("Dictation shortcut") {
                 ShortcutRecorder(hotkey: model.hotkey)
@@ -77,7 +79,8 @@ struct SettingsView: View {
                 }
             }
             .disabled(!keepHistory)
-            .onChange(of: historyDays) { model.dictation.history.load() }
+            .onChange(of: historyDays) { model.dictation.history.load(); model.dictation.invalidateWordModel() }
+            .onChange(of: keepHistory) { model.dictation.invalidateWordModel() }
             LabeledContent("Stored only on this Mac") {
                 HStack {
                     Button("Show in Finder") { model.dictation.history.showInFinder() }
@@ -86,7 +89,7 @@ struct SettingsView: View {
             }
             .font(.callout)
             .confirmationDialog("Delete your whole dictation history?", isPresented: $confirmingClear) {
-                Button("Clear History", role: .destructive) { model.dictation.history.clear() }
+                Button("Clear History", role: .destructive) { model.dictation.clearHistory() }
             }
             Toggle("Play start and stop sounds", isOn: $playSounds)
             Toggle("Show waveform while dictating", isOn: $showPill)

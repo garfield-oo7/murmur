@@ -8,7 +8,7 @@ struct MenuContent: View {
         let dictation = model.dictation
         let permissions = model.permissions
 
-        Text(status)
+        Text(status).onAppear { permissions.refresh() }
         if let error = dictation.lastError {
             Text("⚠︎ \(error)")
         }
@@ -17,6 +17,7 @@ struct MenuContent: View {
             Text("Last: \(Self.menuTitle(text))")
             Button("Copy Last Dictation") { Self.copy(text) }
         }
+        Button("Dictation History…") { model.showHistory() }
         let recent = dictation.history.recent.filter { !$0.text.isEmpty }
         if !recent.isEmpty {
             Menu("Recent Dictations") {
@@ -51,14 +52,15 @@ struct MenuContent: View {
             Text("Accessibility: \(permissions.accessibility ? "allowed" : "not allowed")")
         }
         Button("Set Up Murmur…") { model.showSetup() }
-        Button("Settings…") { model.showSettings() }
-            .keyboardShortcut(",")
-
-        Divider()
-
-        Button("Quit Murmur") { NSApp.terminate(nil) }
-            .keyboardShortcut("q")
-            .onAppear { permissions.refresh() }
+        if model.embedded {
+            Button("Voice Typing Settings…") { model.showSettings() }
+        } else {
+            Button("Settings…") { model.showSettings() }
+                .keyboardShortcut(",")
+            Divider()
+            Button("Quit Murmur") { NSApp.terminate(nil) }
+                .keyboardShortcut("q")
+        }
     }
 
     private static func menuTitle(_ text: String) -> String {
@@ -83,7 +85,8 @@ struct MenuContent: View {
         }
         return switch model.dictation.state {
         case .idle: "Hold \(hotkey.displayName) to dictate"
-        case .starting, .listening: "Listening…"
+        case .starting: "Starting microphone…"
+        case .listening: "Listening…"
         case .finalizing: "Transcribing…"
         }
     }

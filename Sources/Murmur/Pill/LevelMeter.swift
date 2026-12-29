@@ -28,7 +28,7 @@ nonisolated final class LevelMeter: Sendable {
     /// The dBFS that maps to empty bars; full bars are 35 dB above it. Speech on a
     /// laptop mic sits around -45…-15 dBFS, which sensitivity 0.5 (-50 dB) covers.
     private static func floorDB() -> Float {
-        let sensitivity = UserDefaults.standard.object(forKey: sensitivityKey) as? Double ?? 0.5
+        let sensitivity = MurmurPreferences.shared.object(forKey: sensitivityKey) as? Double ?? 0.5
         return Float(-35 - 30 * sensitivity) // 0 → -35 dB, 1 → -65 dB
     }
 

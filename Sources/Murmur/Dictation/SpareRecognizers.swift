@@ -87,7 +87,7 @@ final class SpareRecognizers {
     /// Recognizers and microphone are both opened ahead, or neither: one without the other saves almost nothing.
     /// `defaults write io.github.garfield-oo7.Murmur opensMicrophoneAhead -bool YES`. Off until it has been
     /// tried on a real microphone; the sink node, which reads without the 100 ms tap, runs either way.
-    static var isOn: Bool { UserDefaults.standard.bool(forKey: "opensMicrophoneAhead") }
+    static var isOn: Bool { MurmurPreferences.shared.bool(forKey: "opensMicrophoneAhead") }
 
     private var spare: Spare?
     private var sleepObserver: (any NSObjectProtocol)?
@@ -99,6 +99,9 @@ final class SpareRecognizers {
         }
     }
     private var building: Key?
+    isolated deinit {
+        if let sleepObserver { NSWorkspace.shared.notificationCenter.removeObserver(sleepObserver) }
+    }
     /// Incremented when the spare changes hands or is dropped, so a late failure or a finished
     /// build for something no longer wanted is ignored.
     private var generation: UInt64 = 0

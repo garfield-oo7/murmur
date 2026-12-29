@@ -106,6 +106,8 @@ final class HotkeyManager {
     /// Set when `onPress` rejected the initial press, so Carbon key-repeat presses stay
     /// ignored until `kEventHotKeyReleased` without entering held state or hijacking Esc/⌫.
     @ObservationIgnored private var ignoredHold = false
+    private(set) var isEnabled = true
+    private var recordingShortcut = false
 
     private static let signature: OSType = 0x4D524D52 // 'MRMR'
     private static let mainID: UInt32 = 1
@@ -118,7 +120,7 @@ final class HotkeyManager {
     var isRegistered: Bool { registrationStatus == noErr }
 
     init() {
-        if let data = UserDefaults.standard.data(forKey: Self.defaultsKey),
+        if let data = MurmurPreferences.shared.data(forKey: Self.defaultsKey),
            let saved = try? JSONDecoder().decode(Shortcut.self, from: data) {
             shortcut = saved
         } else {
@@ -127,6 +129,7 @@ final class HotkeyManager {
     }
 
     func register() {
+        guard isEnabled, !recordingShortcut else { return }
         installHandlerIfNeeded()
         guard handlerRef != nil, hotKeyRef == nil else { return }
         let id = EventHotKeyID(signature: Self.signature, id: Self.mainID)
@@ -144,6 +147,8 @@ final class HotkeyManager {
     /// registered, e.g. because another app already owns it.
     @discardableResult
     func change(to new: Shortcut) -> Bool {
+        guard isEnabled else { return false }
+        recordingShortcut = false
         let old = shortcut
         unregisterMain()
         shortcut = new
@@ -153,7 +158,7 @@ final class HotkeyManager {
             register()
             return false
         }
-        UserDefaults.standard.set(try? JSONEncoder().encode(new), forKey: Self.defaultsKey)
+        MurmurPreferences.shared.set(try? JSONEncoder().encode(new), forKey: Self.defaultsKey)
         return true
     }
 
@@ -186,8 +191,21 @@ final class HotkeyManager {
 
     /// Temporarily releases the shortcut, e.g. while recording a new one in Settings so
     /// pressing the current combo doesn't start a dictation.
-    func suspend() { unregisterMain() }
-    func resume() { register() }
+    func suspend() { recordingShortcut = true; unregisterMain() }
+    func resume() { recordingShortcut = false; register() }
+
+    func setEnabled(_ enabled: Bool) {
+        isEnabled = enabled
+        if enabled { register() } else { unregisterMain() }
+    }
+
+    func stop() {
+        setEnabled(false)
+        if let handlerRef { RemoveEventHandler(handlerRef) }
+        handlerRef = nil
+    }
+
+    isolated deinit { stop() }
 
     private func unregisterMain() {
         let wasHeld = isHeld
@@ -254,6 +272,7 @@ final class HotkeyManager {
             var id = EventHotKeyID()
             GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
                               nil, MemoryLayout<EventHotKeyID>.size, nil, &id)
+            guard id.signature == HotkeyManager.signature else { return OSStatus(eventNotHandledErr) }
             let pressed = GetEventKind(event) == UInt32(kEventHotKeyPressed)
             // Carbon delivers application-target events on the main thread.
             MainActor.assumeIsolated {

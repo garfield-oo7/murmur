@@ -10,13 +10,13 @@ import os
 final class LiveTyper {
     static let enabledKey = "typeWordsAsYouSpeak"
     static var isEnabled: Bool {
-        UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? true
+        MurmurPreferences.shared.object(forKey: enabledKey) as? Bool ?? true
     }
 
     /// Whoever turned the old live text off ("Show words as you speak", or before that a
     /// toggle) keeps it off.
     static func migrate() {
-        let defaults = UserDefaults.standard
+        let defaults = MurmurPreferences.shared
         guard defaults.object(forKey: enabledKey) == nil else { return }
         let placement = defaults.string(forKey: "liveTextPlacement")
         if placement == "off" || placement == nil && defaults.object(forKey: "showLiveText") as? Bool == false {
@@ -257,7 +257,7 @@ final class LiveTyper {
     /// `defaults write io.github.garfield-oo7.Murmur replacesOnlyChangedWords -bool NO` goes back to
     /// deleting to the first change.
     private static var replacesOnlyChangedWords: Bool {
-        UserDefaults.standard.object(forKey: "replacesOnlyChangedWords") as? Bool ?? true
+        MurmurPreferences.shared.object(forKey: "replacesOnlyChangedWords") as? Bool ?? true
     }
     /// Where replacing only the changed words was tested. Elsewhere it can go wrong unseen: Terminal
     /// shows a selection but types at the prompt's caret.

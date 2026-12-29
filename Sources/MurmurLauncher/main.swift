@@ -1,0 +1,3 @@
+import MurmurKit
+
+MurmurApplication.run()

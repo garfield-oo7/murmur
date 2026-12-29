@@ -17,21 +17,23 @@ final class DictationHistory {
     /// Off for automated test runs so they don't fill your history.
     @ObservationIgnored var isRecording = true
 
-    @ObservationIgnored private let file = HistoryFile()
+    @ObservationIgnored private let file: HistoryFile
+    private(set) var revision = 0
     /// Writes the file in order, off the main thread.
     @ObservationIgnored private let writer = DispatchQueue(label: "murmur.history", qos: .utility)
     private static let log = Logger(subsystem: "io.github.garfield-oo7.Murmur", category: "history")
 
-    init() {
+    init(file: HistoryFile = HistoryFile()) {
+        self.file = file
         load()
     }
 
     var isEnabled: Bool {
-        UserDefaults.standard.object(forKey: Self.enabledKey) as? Bool ?? true
+        MurmurPreferences.shared.object(forKey: Self.enabledKey) as? Bool ?? true
     }
 
     static var retentionDays: Int {
-        UserDefaults.standard.object(forKey: retentionKey) as? Int ?? 30
+        MurmurPreferences.shared.object(forKey: retentionKey) as? Int ?? 30
     }
 
     static func title(forRetention days: Int) -> String {
@@ -44,6 +46,7 @@ final class DictationHistory {
 
     /// Drops expired entries and loads the latest ones for the menu.
     func load() {
+        revision &+= 1
         do {
             let days = Self.retentionDays
             let file = self.file
@@ -60,6 +63,7 @@ final class DictationHistory {
 
     func record(_ entry: HistoryEntry) {
         guard isRecording, isEnabled else { return }
+        revision &+= 1
         recent.insert(entry, at: 0)
         if recent.count > Self.menuCount { recent.removeLast() }
         let (file, log) = (self.file, Self.log)
@@ -73,6 +77,7 @@ final class DictationHistory {
     }
 
     func clear() {
+        revision &+= 1
         recent = []
         let (file, log) = (self.file, Self.log)
         writer.async {
@@ -81,6 +86,13 @@ final class DictationHistory {
             } catch {
                 log.error("clear failed: \(error, privacy: .public)")
             }
+        }
+    }
+
+    func entries() async -> [HistoryEntry] {
+        let file = self.file
+        return await withCheckedContinuation { continuation in
+            writer.async { continuation.resume(returning: file.load()) }
         }
     }
 
