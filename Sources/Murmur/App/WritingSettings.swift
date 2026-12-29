@@ -45,11 +45,11 @@ struct WritingSettings: View {
             }
         }
         VStack(alignment: .leading, spacing: 5) {
-            Text("Compact drops a closing period. Structured adds space after greetings and formats spoken lists.")
+            Text("Structured adds space after greetings and formats numbered lists.")
             if typesLive || !canPaste {
                 Text("For line breaks, choose On release and Paste or Accessibility API in Voice typing.")
             }
-            Text("Styles use the app name. Code editors and terminals keep their formatting.")
+            Text("Styles use the Mac app, including for browser tabs. Recognized code editors and terminals keep their formatting.")
         }
         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
@@ -65,15 +65,29 @@ private struct StyleRow: View {
     }
 
     var body: some View {
-        LabeledContent(title) {
+        LabeledContent {
             Picker(title, selection: $style) {
                 Text("Natural").tag(DictationWriting.Style.natural)
-                Text("Compact").tag(DictationWriting.Style.compact)
+                Text("Formal").tag(DictationWriting.Style.formal)
+                Text("Casual").tag(DictationWriting.Style.compact)
+                Text("Very casual").tag(DictationWriting.Style.veryCasual)
+                Text("Excited").tag(DictationWriting.Style.excited)
                 Text("Structured").tag(DictationWriting.Style.structured)
             }
             .labelsHidden()
-            .frame(width: 144, alignment: .trailing)
+            .frame(width: 134, alignment: .trailing)
+        } label: {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                Text(verbatim: example).font(.caption).foregroundStyle(.secondary)
+            }
         }
+    }
+
+    private var example: String {
+        if style == .natural { return "Keep the original punctuation" }
+        let sample = style == .structured ? "First, draft. Second, review." : "Thanks for the update."
+        return DictationWriting.format(sample, style: style, removeFillers: false, allowLineBreaks: true)
     }
 
     private var title: String {

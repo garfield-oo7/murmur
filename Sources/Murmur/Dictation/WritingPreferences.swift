@@ -10,7 +10,8 @@ enum WritingPreferences {
         let defaults = MurmurPreferences.shared
         let style = defaults.string(forKey: key(for: destination)).flatMap(DictationWriting.Style.init) ?? .natural
         let remove = defaults.object(forKey: fillersKey) as? Bool ?? true
+        let protectedWords = style == .veryCasual || style == .formal ? Set(Vocabulary.load().terms) : []
         return DictationWriting.format(text, style: style, removeFillers: remove,
-                                       allowLineBreaks: !live && TextInserter.method != .type)
+                                       allowLineBreaks: !live && TextInserter.method != .type, protectedWords: protectedWords)
     }
 }
