@@ -18,7 +18,9 @@ const { start } = require("./box.cjs");
       let acted = false; const act = (async () => { await wait(at); acted = true;
         if (mode === "letter") h.text("Z"); else if (mode === "back") h.key("backspace");
         else for (const type of ["mousePressed", "mouseReleased"]) h.cdp("Input.dispatchMouseEvent", { type, x: xy[0], y: xy[1], button: "left", clickCount: 1 }); })();
-      const r = await b.release(engine, live, anchor, target); const during = acted; await act;
+      // CDP clicks bypass the macOS event counter used by LiveTyper.Box.
+      const clicked = () => acted && mode === "click" && !process.env.AX_ONLY ? "mouse down" : null;
+      const r = await b.release(engine, live, anchor, target, undefined, clicked); const during = acted; await act;
       const g = await b.settle(500), v = mode === "letter" ? g.value.replace("Z", "") : g.value;
       const verdict = (v === mine + target ? "right" : v === mine + live ? "live kept" : "mixed") + (mode === "letter" && !g.value.includes("Z") ? ", letter gone" : "");
       const bad = lost(v), foreign = !bad && !v.startsWith(mine);

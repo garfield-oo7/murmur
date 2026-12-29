@@ -21,11 +21,17 @@ async function start(bin = "bridge") {
       const q = await next(); await hook(q, stat);
       stat.log.push([Math.round(performance.now() - t0), q.op, q.at, q.n ?? q.s]);
       if (q.op === "outcome") return { ...stat, out: q.out, why: q.why, took: performance.now() - t0 };
-      if (q.op === "select") { stat.selects++; ax(() => h.ax.setSelectedRange(h.ax.focused(), q.at, q.n)); say({ ok: true }); }
+      if (q.op === "select") {
+        if (refusal(stat)) { say({ ok: false }); continue; }
+        stat.selects++; ax(() => h.ax.setSelectedRange(h.ax.focused(), q.at, q.n)); say({ ok: true });
+      }
       else if (q.op === "selection") { const r = range(); say(r ? { r: [r.location, r.length] } : {}); }
       else if (q.op === "text") { const s = string(q.at, q.n); say(s === null ? {} : { s }); }
       else if (q.op === "refusal") { const why = ax(() => h.ax.focusedKey()) !== home ? "focus moved" : refusal(stat); say(why ? { s: why } : {}); }
-      else if (q.op === "type") { stat.types++; h.text(q.s); say({}); }
+      else if (q.op === "type") {
+        if (refusal(stat)) { say({ ok: false }); continue; }
+        stat.types++; h.text(q.s); say({ ok: true });
+      }
     }
   }
   const plan = async (typed, target) => { say({ plan: 1, typed, target }); return (await next()).pieces; };
@@ -43,7 +49,13 @@ async function start(bin = "bridge") {
   async function release(engine, live, anchor, target, hook, refusal) {
     if (engine === "today") { const m = make(h), t0 = performance.now(); await strategies["A today: a backspace per letter"](m, live, target); return { out: "today", why: m.count.stopped ?? "", took: performance.now() - t0, log: [], selects: 0 }; }
     const r = await swift(live, anchor, target, hook, refusal);
-    if (r.out === "untouched") { const m = make(h); await strategies["A today: a backspace per letter"](m, live, target); r.out = "untouched+today"; }
+    if (r.out === "untouched") {
+      const caret = range();
+      if (refusal?.(r) || !caret || caret.length || caret.location !== anchor + live.length) {
+        r.out = "stopped"; r.why = "field changed"; return r;
+      }
+      const m = make(h); await strategies["A today: a backspace per letter"](m, live, target); r.out = "untouched+today";
+    }
     return r;
   }
   const burnFn = "window.__burn=(ms)=>{const e=performance.now()+ms;while(performance.now()<e);};0";

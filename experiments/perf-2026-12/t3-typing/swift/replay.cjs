@@ -4,12 +4,15 @@ const fs = require("node:fs"), path = require("node:path");
 const { start } = require("./box.cjs");
 (async () => {
   const b = await start(), rows = [];
-  for (const file of ["edits.json", "voted-edits.json"]) for (const x of JSON.parse(fs.readFileSync(path.join(process.env.MURMUR_WORK, file)))) for (const engine of ["today", "new"]) {
+  for (let round = 0; round < Number(process.env.ROUNDS ?? 1); round++)
+  for (const file of (process.env.FILES ?? "edits.json,voted-edits.json").split(","))
+  for (const x of JSON.parse(fs.readFileSync(path.join(process.env.MURMUR_WORK, file))))
+  for (const engine of round % 2 ? ["new", "today"] : ["today", "new"]) {
     const anchor = await b.set("", x.from, "", 0);
     const kind = (file[0] === "v" ? "voted" : "default") + (x.from.length > 200 ? " long" : " short");
-    if (anchor === null) { rows.push({ kind, engine, setup: false }); continue; }
+    if (anchor === null) { rows.push({ round, kind, engine, setup: false }); continue; }
     const r = await b.release(engine, x.from, anchor, x.to), got = await b.settle(100);
-    rows.push({ kind, engine, setup: true, ms: r.took, out: r.out, right: got.value === x.to, caret: !got.selected && got.before === got.text });
+    rows.push({ round, kind, engine, setup: true, ms: r.took, out: r.out, right: got.value === x.to, caret: !got.selected && got.before === got.text });
   }
   fs.writeFileSync(path.join(process.env.MURMUR_WORK, "replay.json"), JSON.stringify(rows));
   b.close();

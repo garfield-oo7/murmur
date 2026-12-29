@@ -19,6 +19,8 @@ import Testing
     /// Carries out waiting selections one per read, and notes any that lands after a key was pressed.
     var oneSelectionPerRead = false, selectedWhileTyped = false
     var typesBefore: Int?, clicksOnRefusal: Int?
+    var clickAfterFirstChunk = false
+    var firstSelection: Range<Int>?
     var selectsFromRead = 0, waiting: [Range<Int>] = []
     var typed = 0, events: [String] = []
 
@@ -43,8 +45,10 @@ import Testing
         let new = Array(pending.removeFirst().utf16)
         units.replaceSubrange(selected, with: new)
         selected = selected.lowerBound + new.count..<selected.lowerBound + new.count
+        if clickAfterFirstChunk && typed == 1 { selected = 3..<3 }
     }
     func select(_ range: Range<Int>) async -> Bool {
+        if firstSelection == nil { firstSelection = range }
         if refusesSelection { return false }
         if dropsNextSelections > 0 { dropsNextSelections -= 1; return true }
         if ignoresSelection || range.upperBound > units.count { return true }
@@ -143,6 +147,33 @@ import Testing
         box.typesBefore = 1
         guard case .stopped = await PieceEditor.edit(box, typed: live, at: 0, to: final) else { return #expect(Bool(false)) }
         #expect(box.events.count == 1)
+    }
+
+    @Test func clickBetweenChunksStopsBeforeTypingIntoEarlierWords() async {
+        let prefix = "Never edit my own note. "
+        let box = FakeBox(prefix + "draft")
+        box.clickAfterFirstChunk = true
+        let result = await PieceEditor.edit(box, typed: "draft", at: prefix.utf16.count,
+                                              to: "a completely different and much longer paragraph", patience: .milliseconds(100))
+        guard case .stopped = result else { return #expect(Bool(false)) }
+        #expect(box.events.count == 1)
+        #expect(box.text.hasPrefix(prefix))
+        #expect(box.selected == 3..<3)
+    }
+
+    @Test func moveBeforeFirstSelectionCannotPullTheCaretBack() async {
+        let box = FakeBox(live, caret: 3)
+        guard case .stopped = await PieceEditor.edit(box, typed: live, at: 0, to: final) else { return #expect(Bool(false)) }
+        #expect(box.firstSelection == nil)
+        #expect(box.events.isEmpty)
+        #expect(box.selected == 3..<3)
+    }
+
+    @Test func anotherFieldBeforeSelectionGetsNoFocusChange() async {
+        let box = FakeBox(live)
+        box.refusalAfter = 0
+        guard case .stopped = await PieceEditor.edit(box, typed: live, at: 0, to: final) else { return #expect(Bool(false)) }
+        #expect(box.firstSelection == nil)
     }
 
     /// Selected words would be replaced by the user's next key.

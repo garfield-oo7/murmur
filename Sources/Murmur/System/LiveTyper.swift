@@ -272,13 +272,14 @@ final class LiveTyper {
         guard Self.replacesOnlyChangedWords, !target.isEmpty, let placed, let pid = placed.pid, Self.takesSelections(pid) else { return nil }
         // Adding words at the end needs no selection.
         guard LiveEdit.reconcileEdit(from: placed.typed, to: target).deleting > 0 else { return nil }
+        let box = Box(typer: self)
         let (field, typed, anchor) = (placed.field, placed.typed, placed.anchor)
         let read = await Task.detached { () -> TextInserter.CaretMatch?? in
             TextInserter.matchedTextBeforeCaret(typed, anchor: anchor, in: field)
         }.value
         guard case .some(.some(let match)) = read else { return nil }
         let started = ContinuousClock.now
-        let outcome = await PieceEditor.edit(Box(typer: self), typed: match.text, at: match.anchor, to: target)
+        let outcome = await PieceEditor.edit(box, typed: match.text, at: match.anchor, to: target)
         switch outcome {
         case .done:
             self.placed?.typed = target
@@ -286,6 +287,10 @@ final class LiveTyper {
             Self.log.notice("replaced only the changed words in \(ms(ContinuousClock.now - started), privacy: .public)")
             return nil
         case .untouched:
+            if let reason = await box.refusal() { return reason }
+            guard await box.selection() == (match.anchor + match.text.utf16.count)..<(match.anchor + match.text.utf16.count) else {
+                return "the caret moved"
+            }
             self.placed?.typed = match.text
             self.placed?.anchor = match.anchor
             return nil
@@ -298,6 +303,11 @@ final class LiveTyper {
     /// The field being dictated into, for `PieceEditor`.
     private final class Box: EditableField {
         private let typer: LiveTyper
+        // A real click can precede the Accessibility update by a frame.
+        private let clicks = CGEventSource.counterForEventType(.combinedSessionState, eventType: .leftMouseDown)
+        private var clicked: Bool {
+            clicks != CGEventSource.counterForEventType(.combinedSessionState, eventType: .leftMouseDown)
+        }
         init(typer: LiveTyper) { self.typer = typer }
 
         private func read<T: Sendable>(_ body: @escaping @Sendable (TextInserter.Field) -> T?) async -> T? {
@@ -306,12 +316,14 @@ final class LiveTyper {
         }
         func select(_ range: Range<Int>) async -> Bool {
             // In T3, selecting takes the focus. Never while a password is being typed somewhere.
-            guard !typer.aborted, !IsSecureEventInputEnabled() else { return false }
+            guard !clicked, !typer.aborted, !IsSecureEventInputEnabled(),
+                  NSWorkspace.shared.frontmostApplication?.processIdentifier == typer.placed?.pid else { return false }
             return await read { TextInserter.select(range, in: $0) } ?? false
         }
         func selection() async -> Range<Int>? { await read { TextInserter.selection(in: $0) } }
         func text(in range: Range<Int>) async -> String? { await read { TextInserter.text(in: range, of: $0) } }
         func refusal() async -> String? {
+            guard !clicked else { return "the mouse was clicked" }
             guard var field = typer.placed?.field, let pid = typer.placed?.pid else { return "no active field" }
             let same = field
             if let reason = await typer.midEditRecheck(expectedField: &field, expectedPID: pid, afterDeletes: false) { return reason }
@@ -319,7 +331,7 @@ final class LiveTyper {
             return field == same ? nil : "the field was replaced while editing"
         }
         func type(_ chunk: String) async -> Bool {
-            guard !typer.aborted, !IsSecureEventInputEnabled(), let pid = typer.placed?.pid,
+            guard !clicked, !typer.aborted, !IsSecureEventInputEnabled(), let pid = typer.placed?.pid,
                   NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return false }
             TextInserter.postText(Array(chunk.utf16), source: typer.source)
             try? await Task.sleep(for: .milliseconds(5))

@@ -38,49 +38,61 @@ import Foundation
                             patience: Duration = .seconds(5)) async -> Outcome {
         let pieces = LiveEdit.pieces(from: typed, to: target)
         guard !pieces.isEmpty else { return .done }
-        guard await endsAt(anchor + typed.utf16.count, field) else { return .untouched }
+        let end = anchor + typed.utf16.count
+        guard await endsAt(end, field) else { return .untouched }
 
         var text = typed, left = patience
+        var expected = end..<end
         for piece in pieces {
             let start = anchor + piece.offset
             let old = start..<start + piece.deleted.utf16.count
             let caret = anchor + text.utf16.count
-            if old != caret..<caret {
-                switch await select(field, old, caret: caret, &left, { await shows(field, old, piece.deleted) }) {
+            if old != expected {
+                switch await select(field, old, from: expected, caret: caret, &left, { await shows(field, old, piece.deleted) }) {
                 case .shown: break
+                case .interrupted(let reason): return .stopped(reason, text: text)
                 case .refused where text == typed: return .untouched
                 case .refused, .neverShown:
-                    // Requests are carried out in order, so this one outlasts the late one.
-                    _ = await field.select(caret..<caret)
+                    // Outlast a queued selection without taking the caret back from a click.
+                    if await field.refusal() == nil, let now = await field.selection(), now == old || now == expected {
+                        _ = await field.select(caret..<caret)
+                    }
                     return .stopped("the app didn't select the words to change", text: text)
                 }
             }
-            // The words stay selected: in T3, asking for the caret after focus moved pulls focus back to the
-            // message box, and the user's next keys with it (measured 2026-12-24).
-            if let reason = await spend(&left, { await field.refusal() }) { return .stopped(reason, text: text) }
-            // A click since then moved the caret, and the user's place is theirs: no keys, no moving it back.
-            guard await field.selection() == old else { return .stopped("the caret moved", text: text) }
+            expected = old
+            var offset = start
             for (n, chunk) in LiveEdit.chunks(of: piece.typing).enumerated() {
+                if let reason = await spend(&left, { await field.refusal() }) { return .stopped(reason, text: text) }
+                guard await field.selection() == expected else { return .stopped("the caret moved", text: text) }
                 guard await field.type(chunk) else {
-                    // Nothing typed yet: don't leave the words selected for the user's next key to replace.
-                    if n == 0 { _ = await field.select(caret..<caret) }
+                    if n == 0, await field.refusal() == nil, await field.selection() == old {
+                        _ = await field.select(caret..<caret)
+                    }
                     return .stopped("another app came in front", text: text)
                 }
+                let range = offset..<offset + chunk.utf16.count
+                offset = range.upperBound
+                let next = offset..<offset
+                // A queued key can leave the old selection visible. A third location belongs to the user.
+                var moved = false
+                let landed = await until(.seconds(60), &left) {
+                    guard let current = await field.selection() else { return false }
+                    if current != expected && current != next { moved = true; return true }
+                    guard current == next, let now = await field.text(in: range) else { return false }
+                    return LiveEdit.matches(fieldText: now, typed: chunk)
+                }
+                guard !moved else { return .stopped("the caret moved", text: text) }
+                guard landed else { return .stopped("the typed words didn't show up", text: text) }
+                expected = next
             }
             let units = Array(text.utf16)
             text = String(decoding: units[..<piece.offset], as: UTF16.self) + piece.typing
                 + String(decoding: units[(piece.offset + piece.deleted.utf16.count)...], as: UTF16.self)
-            // The next selection would overtake keys still on their way.
-            let typedRange = start..<start + piece.typing.utf16.count
-            guard await until(.seconds(60), &left, {
-                guard await field.selection() == typedRange.upperBound..<typedRange.upperBound,
-                      let now = await field.text(in: typedRange) else { return false }
-                return LiveEdit.matches(fieldText: now, typed: piece.typing)
-            }) else { return .stopped("the typed words didn't show up", text: text) }
         }
         let caret = anchor + text.utf16.count
-        if await field.selection() != caret..<caret {
-            guard await ask(field, caret..<caret, &left, { await field.selection() == caret..<caret }).shown else {
+        if expected != caret..<caret {
+            guard await ask(field, caret..<caret, from: expected, &left, { await field.selection() == caret..<caret }).shown else {
                 return .stopped("the caret couldn't be put back", text: text)
             }
         }
@@ -102,7 +114,7 @@ import Foundation
         return true
     }
 
-    private enum Selected { case shown, refused, neverShown }
+    private enum Selected { case shown, refused, neverShown, interrupted(String) }
 
     /// Selects `range` so that nothing asked for earlier can still move the selection.
     ///
@@ -110,15 +122,18 @@ import Foundation
     /// page that was only frozen then carries out every copy, and one could land after the first key.
     /// Requests are carried out in order, so after a repeat the caret is asked for, and once that shows
     /// the range again: done when both showed at the first asking.
-    private static func select(_ field: some EditableField, _ range: Range<Int>, caret: Int, _ left: inout Duration,
+    private static func select(_ field: some EditableField, _ range: Range<Int>, from original: Range<Int>, caret: Int, _ left: inout Duration,
                                _ shows: () async -> Bool) async -> Selected {
-        var clean = true, askedBefore = false
+        var clean = true, askedBefore = false, from = original
         while true {
-            let asked = await ask(field, range, &left, shows)
+            let asked = await ask(field, range, from: from, &left, shows)
+            if let reason = asked.interruption { return .interrupted(reason) }
             guard asked.shown else { return asked.refused && !askedBefore ? .refused : .neverShown }
             if asked.times == 1, clean { return .shown }
             askedBefore = true
-            let back = await ask(field, caret..<caret, &left) { await field.selection() == caret..<caret }
+            let back = await ask(field, caret..<caret, from: range, &left) { await field.selection() == caret..<caret }
+            if let reason = back.interruption { return .interrupted(reason) }
+            from = caret..<caret
             guard back.shown else { return .neverShown }
             clean = back.times == 1
         }
@@ -127,16 +142,20 @@ import Foundation
     /// Asks for one selection, less and less often, until it shows. `refused`: turned down at once.
     /// The first wait outlasts ordinary freezes, so that few requests are repeated: with 40 ms, a page
     /// freezing for 60 ms again and again never gave a clean answer.
-    private static func ask(_ field: some EditableField, _ range: Range<Int>, _ left: inout Duration,
-                            _ shows: () async -> Bool) async -> (shown: Bool, times: Int, refused: Bool) {
+    private static func ask(_ field: some EditableField, _ range: Range<Int>, from: Range<Int>, _ left: inout Duration,
+                            _ shows: () async -> Bool) async -> (shown: Bool, times: Int, refused: Bool, interruption: String?) {
         var turn = Duration.milliseconds(300), times = 0
         repeat {
-            guard await spend(&left, { await field.select(range) }) else { return (false, times, times == 0) }
+            if let reason = await field.refusal() { return (false, times, false, reason) }
+            guard let current = await field.selection(), current == from || (times > 0 && current == range) else {
+                return (false, times, false, "the caret moved")
+            }
+            guard await spend(&left, { await field.select(range) }) else { return (false, times, times == 0, nil) }
             times += 1
-            if await until(turn, &left, shows) { return (true, times, false) }
+            if await until(turn, &left, shows) { return (true, times, false, nil) }
             turn *= 2
         } while left > .zero
-        return (false, times, false)
+        return (false, times, false, nil)
     }
 
     private static func shows(_ field: some EditableField, _ range: Range<Int>, _ text: String) async -> Bool {

@@ -13,7 +13,11 @@ func ask(_ o: [String: Any]) -> [String: Any] {
     func selection() async -> Range<Int>? { guard let a = ask(["op": "selection"])["r"] as? [Int] else { return nil }; return a[0]..<a[0] + a[1] }
     func text(in r: Range<Int>) async -> String? { ask(["op": "text", "at": r.lowerBound, "n": r.count])["s"] as? String }
     func refusal() async -> String? { ask(["op": "refusal"])["s"] as? String }
-    func type(_ c: String) async -> Bool { _ = ask(["op": "type", "s": c]); try? await Task.sleep(for: .milliseconds(5)); return true }
+    func type(_ c: String) async -> Bool {
+        guard ask(["op": "type", "s": c])["ok"] as? Bool == true else { return false }
+        try? await Task.sleep(for: .milliseconds(5))
+        return true
+    }
 }
 let box = Bridge()
 var job = ask(["op": "ready"])
