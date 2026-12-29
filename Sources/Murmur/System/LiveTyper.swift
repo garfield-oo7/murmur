@@ -9,18 +9,19 @@ import os
 /// dictation. Every write goes through one queue, so no two overlap.
 final class LiveTyper {
     static let enabledKey = "typeWordsAsYouSpeak"
-    static var isEnabled: Bool {
-        MurmurPreferences.shared.object(forKey: enabledKey) as? Bool ?? true
+    static let defaultEnabled = false
+    static var isEnabled: Bool { enabled(in: MurmurPreferences.shared) }
+    static func enabled(in defaults: UserDefaults) -> Bool {
+        defaults.object(forKey: enabledKey) as? Bool ?? defaultEnabled
     }
 
-    /// Whoever turned the old live text off ("Show words as you speak", or before that a
-    /// toggle) keeps it off.
-    static func migrate() {
-        let defaults = MurmurPreferences.shared
+    /// Keep previous choices. With no saved preference, insert the final words once on release.
+    static func migrate(in defaults: UserDefaults = MurmurPreferences.shared) {
         guard defaults.object(forKey: enabledKey) == nil else { return }
-        let placement = defaults.string(forKey: "liveTextPlacement")
-        if placement == "off" || placement == nil && defaults.object(forKey: "showLiveText") as? Bool == false {
-            defaults.set(false, forKey: enabledKey)
+        if let placement = defaults.string(forKey: "liveTextPlacement") {
+            defaults.set(placement != "off", forKey: enabledKey)
+        } else if let show = defaults.object(forKey: "showLiveText") as? Bool {
+            defaults.set(show, forKey: enabledKey)
         }
     }
 

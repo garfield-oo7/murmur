@@ -316,7 +316,7 @@ final class DictationController {
         let typer = insertsText && (typesLive ?? LiveTyper.isEnabled)
             ? LiveTyper(evidence: evidence, suspendCancelKeys: suspendCancelKeys) : nil
         self.typer = typer
-        if typer != nil || logsTranscripts {
+        if typer != nil || (logsTranscripts && typesLive != false) {
             session.onLiveText = { [weak self, weak session] settled, pending in
                 // Only while the key is held: the release writes the final text itself.
                 guard let self, let session, self.session === session, self.state != .finalizing else { return }
@@ -589,7 +589,7 @@ final class DictationController {
     }
 
     /// Whether a dictation shows or types its words while they are spoken.
-    private var wantsLiveText: Bool { (insertsText && (typesLive ?? LiveTyper.isEnabled)) || logsTranscripts }
+    private var wantsLiveText: Bool { (insertsText || logsTranscripts) && (typesLive ?? LiveTyper.isEnabled) }
 
     /// Makes the next dictation's recognizers, or drops ones another engine left behind. Called
     /// at launch, when a dictation ends and when the engine changes. A press that comes first, or

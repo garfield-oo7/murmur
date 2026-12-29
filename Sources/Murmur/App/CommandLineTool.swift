@@ -22,7 +22,7 @@ enum CommandLineTool {
         case "--canonicalize":
             let options = parse(args.dropFirst())
             guard options.files.isEmpty, !options.json, !options.translate, options.engine == nil,
-                  !options.warm, !options.realtime, !options.captions, options.wordModel == nil else {
+                  !options.warm, !options.realtime, !options.onRelease, !options.captions, options.wordModel == nil else {
                 usageError("--canonicalize only accepts --user-vocabulary")
             }
             canonicalize(Vocabulary.load(userFile: options.userVocabulary))
@@ -33,7 +33,7 @@ enum CommandLineTool {
         case "--help", "-h":
             print("""
                 usage: Murmur [--transcribe [--engine dictation|transcription|voted|hinglish|cohere|parakeet] [--word-model TEXT] [--translate]
-                                            [--realtime [--captions] [--warm]]
+                                            [--realtime [--captions | --on-release] [--warm]]
                                             [--user-vocabulary FILE] [--json] AUDIO... |
                                --canonicalize [--user-vocabulary FILE] | --status | --unregister-login-item]
                   --transcribe AUDIO...      print what Murmur would type for each audio file (the raw
@@ -50,6 +50,7 @@ enum CommandLineTool {
                                              englishTailSec and hinglishTailSec, the audio each recognizer had
                                              not settled at release, or -1)
                       --captions             also every live caption, in order (JSON: captions)
+                      --on-release           run without live typing or captions, like the default UI
                       --warm                 have recognizers ready before each file, like the app between
                                              dictations (JSON: startMs is the wait before the first audio)
                     --json                   instead, print one JSON object per file:
@@ -74,6 +75,7 @@ enum CommandLineTool {
         var translate = false
         var json = false
         var realtime = false
+        var onRelease = false
         /// `.voted`: how the user writes. Without one, only the recognizers vote.
         var wordModel: WordModel?
         var captions = false
@@ -107,6 +109,8 @@ enum CommandLineTool {
                 options.wordModel = WordModel(texts: [text])
             case "--realtime":
                 options.realtime = true
+            case "--on-release":
+                options.onRelease = true
             case "--captions":
                 options.captions = true
             case "--warm":
@@ -181,6 +185,9 @@ enum CommandLineTool {
         if options.translate && kind != .mixed { usageError("--translate requires --engine hinglish") }
         if options.wordModel != nil && kind != .voted { usageError("--word-model requires --engine voted") }
         let live = options.realtime || kind == .voted
+        if options.onRelease && (!live || options.captions || kind == .dictation) {
+            usageError("--on-release needs --realtime without --captions or --engine dictation")
+        }
         if let model = kind.localModel, !(await LocalSpeech.shared.isReady(model)) {
             usageError("The \(kind.title) helper or model is unavailable. Check the installation and MURMUR_MODELS_DIR.")
         }
@@ -188,7 +195,9 @@ enum CommandLineTool {
         let spares = SpareRecognizers()
         for file in options.files {
             if kind != .dictation, live {
-                if options.warm { await spares.prepare(.init(vocabulary: vocabulary, live: true, engine: kind), vocabulary: vocabulary) }
+                if options.warm {
+                    await spares.prepare(.init(vocabulary: vocabulary, live: !options.onRelease, engine: kind), vocabulary: vocabulary)
+                }
                 try await transcribeLive(file, kind: kind, vocabulary: vocabulary, spares: spares, options: options)
                 continue
             }
@@ -269,7 +278,7 @@ enum CommandLineTool {
         let session = DictationSession(pressedAt: .now, engine: kind, vocabulary: vocabulary,
                                        translatesHindi: options.translate, spares: spares, wordModel: options.wordModel,
                                        testAudio: URL(filePath: file))
-        session.onLiveText = { captions.append(($0, $1)) }
+        if !options.onRelease { session.onLiveText = { captions.append(($0, $1)) } }
         let pressed = ContinuousClock.now
         try await session.start()
         let startTime = ContinuousClock.now - pressed
@@ -277,7 +286,7 @@ enum CommandLineTool {
         let atRelease = captions.last ?? ("", "")
         let text = try await session.finish()
         try printResult(file: file, raw: session.heard, text: text, kind: kind, options: options, clock: nil,
-                        captions: (atRelease, captions), timings: session.timings, startTime: startTime)
+                        captions: options.onRelease ? nil : (atRelease, captions), timings: session.timings, startTime: startTime)
     }
 
     private static func fileWords(_ file: String, _ module: SpeechTranscriber) async throws -> [RecognizedWord] {

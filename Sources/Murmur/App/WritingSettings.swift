@@ -47,7 +47,7 @@ struct WritingSettings: View {
         VStack(alignment: .leading, spacing: 5) {
             Text("Compact drops a closing period. Structured adds space after greetings and formats spoken lists.")
             if typesLive || !canPaste {
-                Text("For line breaks, turn off live typing and choose Paste or Accessibility API in Voice typing.")
+                Text("For line breaks, choose On release and Paste or Accessibility API in Voice typing.")
             }
             Text("Styles use the app name. Code editors and terminals keep their formatting.")
         }

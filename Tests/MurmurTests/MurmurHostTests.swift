@@ -4,6 +4,23 @@ import Testing
 @testable import MurmurKit
 
 @MainActor struct MurmurHostTests {
+    @Test func oneInsertIsTheDefaultAndExplicitLivePreferencesSurvive() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        LiveTyper.migrate(in: defaults)
+        #expect(!LiveTyper.enabled(in: defaults))
+        defaults.set(true, forKey: "showLiveText")
+        LiveTyper.migrate(in: defaults)
+        #expect(LiveTyper.enabled(in: defaults))
+        defaults.set("off", forKey: "liveTextPlacement")
+        LiveTyper.migrate(in: defaults)
+        #expect(LiveTyper.enabled(in: defaults))
+        defaults.removeObject(forKey: LiveTyper.enabledKey)
+        LiveTyper.migrate(in: defaults)
+        #expect(!LiveTyper.enabled(in: defaults))
+    }
+
     @Test func aHostStaysDormantUntilOptIn() {
         let host = MurmurHost()
         host.setMeetingActive(true)

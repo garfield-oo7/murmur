@@ -27,7 +27,7 @@ struct SettingsView: View {
     @State var page: Page = .typing
     @AppStorage("playSounds") private var playSounds = true
     @AppStorage(HotkeyManager.handsFreeKey) private var handsFree = true
-    @AppStorage(LiveTyper.enabledKey) private var typesLive = true
+    @AppStorage(LiveTyper.enabledKey) private var typesLive = LiveTyper.defaultEnabled
     @AppStorage(Microphone.defaultsKey) private var microphone = Microphone.automatic
     @AppStorage(TextInserter.methodKey) private var insertionMethod = TextInserter.Method.paste.rawValue
     @AppStorage(TranscriptionEngine.Kind.key) private var engine = TranscriptionEngine.Kind.speech.rawValue
@@ -183,9 +183,16 @@ struct SettingsView: View {
             Toggle("Play start and stop sounds", isOn: $playSounds)
         }
         SettingsGroup {
-            Toggle(isOn: $typesLive) {
-                SettingTitle("Type words as you speak", detail: typesLive ? "Corrections happen in the text field when you finish." : "Only the finished text goes into your app.")
+            LabeledContent("Insert text") {
+                Picker("Insert text", selection: $typesLive) {
+                    Text("On release").tag(false)
+                    Text("As I speak").tag(true)
+                }
+                .pickerStyle(.segmented).labelsHidden().frame(width: 214)
             }
+            Text(typesLive ? "Murmur updates the field while you speak and corrects it on release." :
+                    "Only the finished text goes into your app. Cancel to leave the field untouched.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Divider()
             LabeledContent("Insert finished text by") {
                 Picker("Insert finished text by", selection: $insertionMethod) {
