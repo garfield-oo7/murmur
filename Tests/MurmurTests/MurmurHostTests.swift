@@ -1,9 +1,24 @@
+import ApplicationServices
 import Foundation
 import MurmurCore
 import Testing
 @testable import MurmurKit
 
 @MainActor struct MurmurHostTests {
+    @Test func releaseOnlyNeverRetargetsAChangeInFocus() {
+        let initial = TextInserter.Field(pid: 11, element: AXUIElementCreateApplication(11))
+        let other = TextInserter.Field(pid: 12, element: AXUIElementCreateApplication(12))
+        var destination = TextInserter.Destination(pid: 10)
+        #expect(destination.accepts(.init(pid: 10, field: nil, text: "")))
+        #expect(!destination.accepts(.init(pid: 9, field: nil, text: "")))
+        destination.field = initial
+        #expect(destination.accepts(.init(pid: 10, field: initial, text: "")))
+        #expect(!destination.accepts(.init(pid: 10, field: other, text: "")))
+        #expect(!destination.accepts(.init(pid: 10, field: nil, text: "")))
+        #expect(!destination.accepts(.init(pid: 12, field: initial, text: "")))
+        #expect(!TextInserter.Destination(pid: nil).accepts(.init(pid: nil, field: nil, text: "")))
+    }
+
     @Test func oneInsertIsTheDefaultAndExplicitLivePreferencesSurvive() throws {
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))

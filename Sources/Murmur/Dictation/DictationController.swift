@@ -30,11 +30,12 @@ final class DictationController {
         interruptedDuringFinish = false
         state = .finalizing
         lastError = nil
+        let destination = TextInserter.Destination(pid: NSWorkspace.shared.frontmostApplication?.processIdentifier)
         Task {
             defer { reset() }
             guard !interruptedDuringFinish else { return }
             do {
-                try await insert(text, holding: modifiers, releasedAt: .now, evidence: .init())
+                try await insert(text, holding: modifiers, releasedAt: .now, destination: destination)
             } catch {
                 if !interruptedDuringFinish { fail(message: error.localizedDescription, available: text) }
             }
@@ -71,7 +72,7 @@ final class DictationController {
     private(set) var isSuspended = false
     private var interruptedDuringFinish = false
     @ObservationIgnored private var pendingWrite: Task<Void, Error>?
-    typealias Writer = @MainActor (String, CGEventFlags, ContinuousClock.Instant, TextInserter.Evidence) async throws -> Void
+    typealias Writer = @MainActor (String, CGEventFlags, ContinuousClock.Instant, TextInserter.Destination) async throws -> Void
     @ObservationIgnored var writeText: Writer = TextInserter.insert
 
     init(embedded: Bool = false, history: DictationHistory = DictationHistory()) {
@@ -122,8 +123,8 @@ final class DictationController {
     /// The newest answer about each field this dictation read on whether it is a password
     /// field (key-up included): at release it lets a field that is slow to answer still get its
     /// text, and keeps a known password field refused.
-    @ObservationIgnored private var evidence = TextInserter.Evidence()
-    /// Re-reads `evidence` until the recording ends.
+    @ObservationIgnored private var destination = TextInserter.Destination(pid: nil)
+    /// Updates password evidence until the recording ends.
     @ObservationIgnored private var focusTask: Task<Void, Never>?
     @ObservationIgnored var onError: ((DictationError) -> Void)?
     private static let log = Logger(subsystem: "io.github.garfield-oo7.Murmur", category: "dictation")
@@ -312,9 +313,9 @@ final class DictationController {
                                        wordModel: wordModel,
                                        meter: meter, testAudio: testAudio)
         self.session = session
-        evidence = TextInserter.Evidence()
+        destination = TextInserter.Destination(pid: targetApp?.processIdentifier)
         let typer = insertsText && (typesLive ?? LiveTyper.isEnabled)
-            ? LiveTyper(evidence: evidence, suspendCancelKeys: suspendCancelKeys) : nil
+            ? LiveTyper(evidence: destination.evidence, suspendCancelKeys: suspendCancelKeys) : nil
         self.typer = typer
         if typer != nil || (logsTranscripts && typesLive != false) {
             session.onLiveText = { [weak self, weak session] settled, pending in
@@ -435,7 +436,7 @@ final class DictationController {
                     failureMessage = message
                     await self.logLanded(text, pid: app?.processIdentifier)
                 case .nothingTyped where !text.isEmpty && self.insertsText:
-                    try await self.insert(text, holding: self.hotkeyModifiers, releasedAt: releasedAt, evidence: self.evidence)
+                    try await self.insert(text, holding: self.hotkeyModifiers, releasedAt: releasedAt, destination: self.destination)
                     record(text, .inserted, nil)
                     didInsert = true
                     await self.logLanded(text, pid: app?.processIdentifier)
@@ -542,7 +543,9 @@ final class DictationController {
                 })
                 var owner: pid_t = 0
                 if let read, AXUIElementGetPid(read.element, &owner) == .success {
-                    self.evidence.record(read.subrole, about: TextInserter.Field(pid: owner, element: read.element))
+                    let field = TextInserter.Field(pid: owner, element: read.element)
+                    if self.destination.field == nil, self.destination.pid == pid { self.destination.field = field }
+                    self.destination.evidence.record(read.subrole, about: field)
                 }
                 try? await Task.sleep(for: .milliseconds(500))
             }
@@ -552,11 +555,11 @@ final class DictationController {
     // MARK: Helpers
 
     private func insert(_ text: String, holding: CGEventFlags, releasedAt: ContinuousClock.Instant,
-                        evidence: TextInserter.Evidence) async throws {
+                        destination: TextInserter.Destination) async throws {
         guard !interruptedDuringFinish && !isSuspended else { throw CancellationError() }
         let write = Task { [writeText] in
             try Task.checkCancellation()
-            try await writeText(text, holding, releasedAt, evidence)
+            try await writeText(text, holding, releasedAt, destination)
         }
         pendingWrite = write
         defer { pendingWrite = nil }

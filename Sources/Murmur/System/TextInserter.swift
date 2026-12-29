@@ -28,6 +28,7 @@ enum TextInserter {
         case secureInput
         case passwordField
         case unconfirmedField
+        case destinationChanged
         case clipboardChanged
         case stoppedTyping(after: Int)
         case accessibilityRejected(AXError)
@@ -39,6 +40,7 @@ enum TextInserter {
             case .secureInput: "A password field or secure terminal is blocking typed input. The text is in Murmur's menu."
             case .passwordField: "The focused field is a password field. The text is in Murmur's menu."
             case .unconfirmedField: "Murmur couldn't confirm the field: the app didn't answer. The text is in Murmur's menu."
+            case .destinationChanged: "The destination changed. Copy the finished text from Murmur’s menu."
             case .clipboardChanged: "The clipboard kept changing, so Murmur left it as it was. The text is in Murmur's menu."
             case .stoppedTyping(let count): "Typing stopped after \(count) characters because the field changed. The whole text is in Murmur's menu."
             case .accessibilityRejected(let e): "The app didn't accept the text (AX error \(e.rawValue))."
@@ -57,6 +59,25 @@ enum TextInserter {
 
     typealias Evidence = WriteSafety.Evidence<Field>
 
+    /// Keep the original destination through recognition, permission checks and clipboard retries.
+    struct Destination {
+        let pid: pid_t?
+        var field: Field?
+        let evidence = Evidence()
+
+        func accepts(_ target: Target) -> Bool {
+            guard let pid, target.pid == pid else { return false }
+            return field == nil || field == target.field
+        }
+
+        func checked(_ text: String) async throws -> Target {
+            guard pid == NSWorkspace.shared.frontmostApplication?.processIdentifier else { throw Failure.destinationChanged }
+            let target = try await checkedField(for: text, evidence: evidence)
+            guard accepts(target) else { throw Failure.destinationChanged }
+            return target
+        }
+    }
+
     static let methodKey = "insertionMethod"
     static var method: Method {
         MurmurPreferences.shared.string(forKey: methodKey).flatMap(Method.init) ?? .paste
@@ -67,10 +88,9 @@ enum TextInserter {
     nonisolated static let axTimeout: Float = 0.2
 
     /// `hotkey`: the dictation shortcut's modifiers, which may still be down at release.
-    /// `releasedAt`: when the shortcut was released, for the log. `evidence`: this dictation's
-    /// answers on which fields are password fields, which the checks add their own reads to.
+    /// `releasedAt`: when the shortcut was released, for the log.
     static func insert(_ text: String, holding hotkey: CGEventFlags, releasedAt: ContinuousClock.Instant,
-                       evidence: Evidence) async throws {
+                       destination: Destination) async throws {
         guard AXIsProcessTrusted() else { throw Failure.notTrusted }
         // Secure Event Input (password fields, Terminal's Secure Keyboard Entry) drops
         // synthesized key events, so paste and typing would silently do nothing.
@@ -85,18 +105,18 @@ enum TextInserter {
         var inserted = text
         switch method {
         case .paste:
-            inserted = try await paste(text, evidence: evidence)
+            inserted = try await paste(text, destination: destination)
         case .type:
-            inserted = try await type(text, evidence: evidence)
+            inserted = try await type(text, destination: destination)
         case .accessibility:
-            let target = try await checkedField(for: text, evidence: evidence)
+            let target = try await destination.checked(text)
             inserted = target.text
             do {
                 try await setSelectedText(target.text, in: target.field)
             } catch Failure.accessibilityRejected(let error) {
                 log.notice("AX insert failed in \(app, privacy: .public) (AX error \(error.rawValue, privacy: .public)); pasting instead")
                 // Focus may have moved meanwhile: the paste works out the space for its own field.
-                inserted = try await paste(text, evidence: evidence)
+                inserted = try await paste(text, destination: destination)
             }
         }
         log.notice("""
@@ -209,7 +229,7 @@ enum TextInserter {
 
     /// Checks the field, then pastes through the clipboard and schedules an off-critical-path
     /// restore of the user's clipboard. Returns the text pasted.
-    private static func paste(_ text: String, evidence: Evidence) async throws -> String {
+    private static func paste(_ text: String, destination: Destination) async throws -> String {
         let pasteboard = NSPasteboard.general
         var handoff: (saved: Snapshot, changeCount: Int)?
         if let pending = pendingRestore {
@@ -232,7 +252,7 @@ enum TextInserter {
             let change = pasteboard.changeCount
             let saved = carried ?? snapshot(pasteboard)
             carried = nil
-            let target = try await checkedField(for: text, evidence: evidence)
+            let target = try await destination.checked(text)
             try Task.checkCancellation()
             switch WriteSafety.clipboardStep(changed: pasteboard.changeCount != change, retried: retried) {
             case .write:
@@ -307,8 +327,8 @@ enum TextInserter {
 
     /// Checks the field, then types the text in chunks, checking before each later chunk
     /// that the field checked still has focus and secure input is off. Returns the text typed.
-    private static func type(_ text: String, evidence: Evidence) async throws -> String {
-        let target = try await checkedField(for: LiveEdit.typeable(text), evidence: evidence)
+    private static func type(_ text: String, destination: Destination) async throws -> String {
+        let target = try await destination.checked(LiveEdit.typeable(text))
         let pid = target.pid
         let source = makePrivateSource()
         var typed = 0
