@@ -261,6 +261,59 @@ private let vocabulary = Vocabulary(text: """
         #expect(mode == 0o600)
     }
 
+    @Test func recentUsesAppendOrderAndHonorsLimit() throws {
+        let file = makeFile()
+        defer { try? FileManager.default.removeItem(at: file.url.deletingLastPathComponent()) }
+        for i in 1...15 {
+            try file.append(HistoryEntry(date: Date(timeIntervalSince1970: Double(100 - i)),
+                                         heard: "line\n\(i)", text: "\(i)", outcome: .inserted))
+        }
+        #expect(file.loadRecent(limit: -1).isEmpty)
+        #expect(file.loadRecent(limit: 2).map(\.text) == ["15", "14"])
+        for limit in [0, 1, 10, 15, 20] {
+            #expect(file.loadRecent(limit: limit) == Array(file.load().suffix(limit).reversed()))
+        }
+    }
+
+    @Test func recentSkipsDamagedAndBlankLines() throws {
+        let file = makeFile()
+        defer { try? FileManager.default.removeItem(at: file.url.deletingLastPathComponent()) }
+        let first = HistoryEntry(date: Date(timeIntervalSince1970: 1_000), heard: "a", text: "a", outcome: .inserted)
+        let last = HistoryEntry(date: Date(timeIntervalSince1970: 2_000), heard: "b", text: "b", outcome: .failed)
+        try file.append(first)
+        try file.append(last)
+        var data = try Data(contentsOf: file.url)
+        let newline = try #require(data.firstIndex(of: 0x0A))
+        data.insert(contentsOf: "\nnot json\n\n{}".utf8, at: newline)
+        data.append(contentsOf: "\ninvalid\n{\"partial\":".utf8)
+        try data.write(to: file.url)
+        #expect(file.loadRecent(limit: 2) == [last, first])
+        #expect(file.loadRecent(limit: 1) == Array(file.load().suffix(1).reversed()))
+    }
+
+    @Test func recentReadsLongUnicodeLineWithoutFinalNewline() throws {
+        let file = makeFile()
+        defer { try? FileManager.default.removeItem(at: file.url.deletingLastPathComponent()) }
+        let text = String(repeating: "🎙", count: 32_768)
+        try file.append(HistoryEntry(heard: "first", text: "first", outcome: .inserted))
+        try file.append(HistoryEntry(heard: "long", text: text, outcome: .notInserted))
+        var data = try Data(contentsOf: file.url)
+        data.removeLast()
+        try data.write(to: file.url)
+        #expect(file.loadRecent(limit: 1).first?.text == text)
+        #expect(file.loadRecent(limit: 10) == Array(file.load().suffix(10).reversed()))
+    }
+
+    @Test func recentHandlesMissingAndEmptyFiles() throws {
+        let file = makeFile()
+        let directory = file.url.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        #expect(file.loadRecent(limit: 10).isEmpty)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try Data().write(to: file.url)
+        #expect(file.loadRecent(limit: 10).isEmpty)
+    }
+
     @Test func prunesOldEntriesAndSkipsDamagedLines() throws {
         let file = makeFile()
         defer { try? FileManager.default.removeItem(at: file.url.deletingLastPathComponent()) }
