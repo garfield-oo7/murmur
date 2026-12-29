@@ -299,12 +299,55 @@ class MatchTests(unittest.TestCase):
         msgs = [tune.message(D1, " ".join(words[:n]), str(n)) for n in (1200, 1201)]
         self.assertEqual(tune.match(row, msgs), (" ".join(words[:1201]), 0.6, "1201"))
 
-    def test_perfect_score_stops_even_with_extra_words(self):
-        def messages():
-            yield tune.message(D1, "please send the draft today thanks", "first")
-            self.fail("read past a perfect match")
+    def test_unsorted_input_skips_stale_messages_and_stops_at_first_future_message(self):
+        hit = tune.message(D1, self.row["text"], "first")
+        stale = tune.message("2026-01-05T09:59:54Z", self.row["text"], "old")
+        miss = tune.message(D1, "unrelated", "local")
+        future = tune.message(D3, "later", "local")
+        for sequence in (list, iter):
+            self.assertIsNone(tune.match(self.row, sequence([miss, miss, stale])))
+            self.assertEqual(tune.match(self.row, sequence([hit, stale])), (self.row["text"], 1.0, "first"))
+            self.assertIsNone(tune.match(self.row, sequence([future, hit])))
 
-        self.assertEqual(tune.match(self.row, messages()), (self.row["text"], 1.0, "first"))
+    def test_sorted_batch_stops_at_a_perfect_span_with_extra_words(self):
+        first = tune.message(D1, "please send the draft today thanks", "first")
+        later = {"at": first["at"]}
+        result = tune._match(self.row, [first, later], [first["at"], later["at"]])
+        self.assertEqual(result, (self.row["text"], 1.0, "first"))
+
+    def test_perfect_span_keeps_first_duplicate_and_consumes_iterator_through_cutoff(self):
+        first = tune.message(D1, "please SEND the draft today! thanks", "first")
+        second = tune.message(D1, self.row["text"], "second")
+        stream = iter([first, second, tune.message(D3, "later", "local"), second])
+        self.assertEqual(tune.match(self.row, stream), ("SEND the draft today!", 1.0, "first"))
+        self.assertEqual(list(stream), [second])
+
+    def test_perfect_match_preserves_later_input_errors(self):
+        hit = tune.message(D1, self.row["text"], "first")
+
+        def broken():
+            yield hit
+            raise RuntimeError("iterator failed")
+
+        with self.assertRaises(RuntimeError):
+            tune.match(self.row, broken())
+        with self.assertRaises(KeyError):
+            tune.match(self.row, [hit, hit, {}])
+
+    def test_extreme_dates_only_compute_bounds_when_needed(self):
+        late = dict(self.row, date="9999-12-31T23:00:00Z")
+        early = dict(self.row, date="0001-01-01T00:00:01Z")
+        old = tune.message(D1, self.row["text"], "old")
+        for sequence in (list, iter):
+            self.assertIsNone(tune.match(late, sequence([])))
+            self.assertIsNone(tune.match(late, sequence([old])))
+            self.assertIsNone(tune.match(early, sequence([])))
+        with self.assertRaises(ValueError):
+            tune.match(dict(self.row, date="invalid"), [])
+
+    def test_overlap_alone_does_not_match_reversed_words(self):
+        msg = tune.message(D1, "today draft the send", "local")
+        self.assertIsNone(tune.match(self.row, [msg]))
 
     def test_disjoint_words_and_short_dictations_do_not_match(self):
         msg = tune.message(D1, "read my notes now", "local")
@@ -336,6 +379,17 @@ class StoreTests(Folder):
 
 
 class RunTests(Folder):
+    def test_sorted_messages_include_first_lower_bound_duplicate_and_skip_stale_tail(self):
+        history = [HISTORY[0], dict(HISTORY[0], date="9999-12-31T23:00:00Z")]
+        self.write(os.path.join(os.path.dirname(self.vocabulary), "History.jsonl"),
+                   "".join(json.dumps(row) + "\n" for row in history))
+        msgs = [tune.message("2026-01-05T09:59:55Z", HISTORY[0]["text"], env) for env in ("first", "second")]
+        with mock.patch.object(tune, "load_messages", return_value=(msgs, [])):
+            self.assertEqual(self.run_tune(False), 0)
+        first, late = self.jsonl("dictations.jsonl")
+        self.assertEqual(first["sent_env"], "first")
+        self.assertNotIn("sent", late)
+
     def test_dry_run_writes_no_state_and_prints_its_preview(self):
         root = Path(self.vocabulary).parent
         def snapshot():
