@@ -478,7 +478,10 @@ final class DictationController {
         focusTask = Task {
             while !Task.isCancelled {
                 let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
-                let read = await Task.detached { pid.flatMap { FocusedField.read(pid: $0, asksForTree: asksForTree) } }.value
+                let followsField = self.pill.followsField
+                let read = await Task.detached {
+                    pid.flatMap { FocusedField.read(pid: $0, asksForTree: asksForTree, includeTextBox: followsField) }
+                }.value
                 guard !Task.isCancelled, self.session === session else { return }
                 self.pill.follow(read?.textBox.flatMap { box in
                     NSScreen.screens.first.map {

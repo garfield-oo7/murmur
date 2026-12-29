@@ -1,8 +1,11 @@
 import CoreGraphics
 
-/// Where the waveform goes: centered just above the text box being dictated into, or at the
-/// bottom center of the screen when there is no box to sit on. AppKit coordinates (y goes up).
+/// Waveform placement in AppKit coordinates (y goes up).
 public enum PillPlacement {
+    public enum Position: String, CaseIterable, Sendable {
+        case bottom, center, field
+        public static let key = "pillPosition"
+    }
     /// From the top of the text to the capsule. Message boxes draw their border about 12 pt
     /// outside the text they report, so this leaves about 8 pt of air above the border.
     static let gap: CGFloat = 20
@@ -10,8 +13,13 @@ public enum PillPlacement {
     static let bottomInset: CGFloat = 20
 
     /// The capsule's origin. `screen` is the visible part of the screen, without the menu bar and Dock.
-    public static func origin(capsule: CGSize, field: CGRect?, screen: CGRect) -> CGPoint {
+    public static func origin(capsule: CGSize, field: CGRect?, screen: CGRect, position: Position = .bottom) -> CGPoint {
         let bottom = CGPoint(x: screen.midX - capsule.width / 2, y: screen.minY + bottomInset)
+        switch position {
+        case .bottom: return bottom
+        case .center: return CGPoint(x: bottom.x, y: screen.midY - capsule.height / 2)
+        case .field: break
+        }
         // A page-sized editor has no "above": the capsule would be far from the words or off the screen.
         guard let field, field.width > 0, field.height > 0, field.height < screen.height / 2,
               screen.contains(CGPoint(x: field.midX, y: field.midY)),

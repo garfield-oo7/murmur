@@ -2,12 +2,12 @@ import AppKit
 import MurmurCore
 import SwiftUI
 
-/// The recording indicator: a small dark capsule just above the text box you dictate into
-/// (bottom center of the screen without one) whose white bars follow the microphone level.
+/// A nonactivating indicator. Only hands-free controls can receive clicks.
 @Observable
 final class FlowPill {
     enum Phase: Equatable {
         case hidden
+        case preview
         case listening(live: Bool)
         case transcribing
         case cancelled
@@ -17,9 +17,11 @@ final class FlowPill {
     static let enabledKey = "showPill"
 
     private(set) var phase = Phase.hidden
-    /// When the current shake (cancel / error) started, for the view's animation.
-    private(set) var shakeStart = Date.distantPast
     let meter: LevelMeter
+    private(set) var handsFree = false
+    private(set) var placement = PillPlacement.Position.bottom
+    @ObservationIgnored var onFinish: (() -> Void)?
+    @ObservationIgnored var onCancel: (() -> Void)?
 
     @ObservationIgnored private var panel: NSPanel?
     @ObservationIgnored private var hideTask: Task<Void, Never>?
@@ -36,15 +38,35 @@ final class FlowPill {
         MurmurPreferences.shared.object(forKey: Self.enabledKey) as? Bool ?? true
     }
 
+    var followsField: Bool {
+        guard case .listening = phase else { return false }
+        return placement == .field
+    }
+
+    static var selectedPosition: PillPlacement.Position {
+        MurmurPreferences.shared.string(forKey: PillPlacement.Position.key).flatMap(PillPlacement.Position.init) ?? .bottom
+    }
+
+    func preview(_ position: PillPlacement.Position) {
+        guard phase == .hidden || phase == .preview else { return }
+        placement = position
+        handsFree = false
+        field = nil
+        phase = .preview
+        show()
+        hide(after: .seconds(2))
+    }
+
     // MARK: Events from the dictation controller
 
     func listening() {
         guard isEnabled else { return }
-        phase = .listening(live: false)
-        guard panel?.isVisible != true else { return show() }
         hideTask?.cancel()
         field = nil
         awaitingField?.cancel()
+        placement = Self.selectedPosition
+        phase = .listening(live: false)
+        guard followsField else { return show() }
         awaitingField = Task {
             try? await Task.sleep(for: Self.fieldLimit)
             guard !Task.isCancelled else { return }
@@ -55,9 +77,14 @@ final class FlowPill {
     /// The text box with focus, read again while you dictate because it moves and grows with the
     /// words. Nil, no box or a slow app, leaves the pill where it is.
     func follow(_ field: CGRect?) {
-        guard case .listening = phase else { return }
+        guard followsField else { return }
         if let field { self.field = field }
         if awaitingField != nil { show() } else if let panel, panel.isVisible { position(panel) }
+    }
+
+    func setHandsFree(_ active: Bool) {
+        handsFree = active
+        if let panel, panel.isVisible { position(panel) }
     }
 
     func micLive() {
@@ -67,6 +94,8 @@ final class FlowPill {
     func transcribing() {
         guard phase != .hidden else { return }
         phase = .transcribing
+        if awaitingField != nil { show() }
+        panel?.ignoresMouseEvents = true
     }
 
     func finished() {
@@ -75,15 +104,17 @@ final class FlowPill {
 
     func cancelled() {
         guard phase != .hidden else { return }
-        shakeStart = .now
         phase = .cancelled
         hide(after: .milliseconds(350))
     }
 
     func failed() {
         guard isEnabled else { return }
+        if phase == .hidden {
+            placement = Self.selectedPosition
+            field = nil
+        }
         show()
-        shakeStart = .now
         phase = .failed
         hide(after: .milliseconds(700))
     }
@@ -114,6 +145,7 @@ final class FlowPill {
         hideTask?.cancel()
         awaitingField?.cancel()
         awaitingField = nil
+        panel?.ignoresMouseEvents = true
         hideTask = Task {
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled else { return }
@@ -122,27 +154,33 @@ final class FlowPill {
             try? await Task.sleep(for: .milliseconds(300))
             guard !Task.isCancelled else { return }
             panel?.orderOut(nil)
+            panel?.contentView = nil
+            panel = nil
         }
     }
 
     /// Room for the capsule, its shadow and its shake; the panel is transparent and ignores
     /// the mouse, so the empty part is invisible.
     private static let margin: CGFloat = 14
-    private static let panelSize = CGSize(width: PillView.capsuleSize.width + 2 * margin,
-                                          height: PillView.capsuleSize.height + 2 * margin)
+    private var capsuleSize: CGSize { CGSize(width: handsFree ? 178 : 106, height: 40) }
+    private var panelSize: CGSize {
+        CGSize(width: capsuleSize.width + 2 * Self.margin, height: capsuleSize.height + 2 * Self.margin)
+    }
 
     private func makePanel() -> NSPanel {
-        let panel = NSPanel(contentRect: CGRect(origin: .zero, size: Self.panelSize),
+        let panel = NSPanel(contentRect: CGRect(origin: .zero, size: panelSize),
                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = false // drawn by SwiftUI so it follows the capsule
         panel.level = .statusBar
         panel.ignoresMouseEvents = true
+        panel.becomesKeyOnlyIfNeeded = true
         panel.isReleasedWhenClosed = false
         panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
-        let host = NSHostingView(rootView: PillView(pill: self))
+        let host = PillHostingView(rootView: PillView(pill: self))
+        host.sizingOptions = []
         host.frame = panel.contentLayoutRect
         panel.contentView = host
         return panel
@@ -153,105 +191,128 @@ final class FlowPill {
             NSScreen.screens.first { $0.frame.contains(CGPoint(x: field.midX, y: field.midY)) }
         }
         guard let screen = onField ?? NSScreen.main ?? NSScreen.screens.first else { return }
-        let capsule = PillPlacement.origin(capsule: PillView.capsuleSize, field: field, screen: screen.visibleFrame)
+        let capsule = PillPlacement.origin(capsule: capsuleSize, field: field, screen: screen.visibleFrame, position: placement)
         let origin = CGPoint(x: capsule.x - Self.margin, y: capsule.y - Self.margin)
-        if panel.frame.origin != origin { panel.setFrameOrigin(origin) }
+        if case .listening = phase { panel.ignoresMouseEvents = !handsFree } else { panel.ignoresMouseEvents = true }
+        let frame = CGRect(origin: origin, size: panelSize)
+        if panel.frame != frame { panel.setFrame(frame, display: true) }
     }
 }
 
 // MARK: - View
 
-private struct PillView: View {
-    let pill: FlowPill
+private final class PillHostingView: NSHostingView<PillView> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
 
-    private static let barCount = 11
-    private static let barWidth: CGFloat = 3
-    private static let barSpacing: CGFloat = 3
-    private static let minBar: CGFloat = 3
-    private static let maxBar: CGFloat = 18
-    private static let horizontalPadding: CGFloat = 16
-    private static let verticalPadding: CGFloat = 9
-    static let capsuleSize = CGSize(
-        width: CGFloat(barCount) * barWidth + CGFloat(barCount - 1) * barSpacing + 2 * horizontalPadding,
-        height: maxBar + 2 * verticalPadding)
+struct PillView: View {
+    let pill: FlowPill
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var solid
 
     private var isVisible: Bool { pill.phase != .hidden }
+    private var label: String {
+        switch pill.phase {
+        case .hidden: ""
+        case .preview: "Waveform preview"
+        case .listening(live: false): "Starting microphone"
+        case .listening(live: true): pill.handsFree ? "Listening hands-free" : "Listening"
+        case .transcribing: "Finishing dictation"
+        case .cancelled: "Cancelled"
+        case .failed: "Dictation failed"
+        }
+    }
 
     var body: some View {
-        bars
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .accessibilityHidden(true)
-    }
-
-    private var bars: some View {
-        // 30 fps is plenty for the bars, and halves (or quarters, at 120 Hz) the redraws.
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !isVisible)) { context in
-            let t = context.date.timeIntervalSinceReferenceDate
-            let level = CGFloat(pill.meter.level)
-            HStack(spacing: Self.barSpacing) {
-                ForEach(0..<Self.barCount, id: \.self) { i in
-                    Capsule()
-                        .fill(.white)
-                        .frame(width: Self.barWidth, height: barHeight(i, t: t, level: level))
-                        .opacity(barOpacity(i, t: t))
-                }
+        HStack(spacing: 8) {
+            if pill.handsFree {
+                control("Cancel dictation", symbol: "xmark", primary: false) { pill.onCancel?() }
             }
-            .frame(height: Self.maxBar)
-            .padding(.horizontal, Self.horizontalPadding)
-            .padding(.vertical, Self.verticalPadding)
-            .background(capsuleBackground)
-            .offset(x: shakeOffset(at: context.date))
+            indicator
+                .frame(width: 82, height: 26)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(label)
+            if pill.handsFree {
+                control("Finish dictation", symbol: "checkmark", primary: true) { pill.onFinish?() }
+            }
         }
-        .scaleEffect(isVisible ? 1 : 0.4, anchor: .bottom)
+        .frame(width: pill.handsFree ? 178 : 106, height: 40)
+        .background {
+            Capsule()
+                .fill(solid ? AnyShapeStyle(Color.black) : AnyShapeStyle(.ultraThinMaterial))
+                .overlay(Capsule().fill(tint.opacity(solid ? 1 : 0.82)))
+                .overlay(Capsule().strokeBorder(.white.opacity(0.2), lineWidth: 0.65))
+                .environment(\.colorScheme, .dark)
+                .shadow(color: .black.opacity(0.26), radius: 7, y: 3)
+        }
+        .foregroundStyle(.white)
+        .scaleEffect(isVisible || reduceMotion ? 1 : 0.8)
         .opacity(isVisible ? 1 : 0)
-        .animation(.spring(response: 0.28, dampingFraction: 0.72), value: isVisible)
-        .animation(.easeOut(duration: 0.15), value: pill.phase)
+        .animation(reduceMotion ? nil : .spring(response: 0.23, dampingFraction: 0.87), value: isVisible)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private var capsuleBackground: some View {
-        Capsule()
-            .fill(.ultraThinMaterial)
-            .overlay(Capsule().fill(tint.opacity(0.72)))
-            .overlay(Capsule().strokeBorder(.white.opacity(0.14), lineWidth: 0.5))
-            .environment(\.colorScheme, .dark)
-            .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
+    @ViewBuilder private var indicator: some View {
+        switch pill.phase {
+        case .failed: Label("Failed", systemImage: "exclamationmark.circle").font(.callout.weight(.medium))
+        case .cancelled: Label("Cancelled", systemImage: "xmark").font(.caption.weight(.medium))
+        default:
+            TimelineView(.animation(minimumInterval: reduceMotion ? 0.15 : 1 / 30, paused: !isVisible)) { context in
+                let time = context.date.timeIntervalSinceReferenceDate
+                let level = pill.phase == .preview ? Float(0.67 + 0.25 * sin(5 * time)) : pill.meter.level
+                WaveformBars(phase: pill.phase, level: level, time: reduceMotion ? 0 : time)
+            }
+        }
+    }
+
+    private func control(_ title: String, symbol: String, primary: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 12, weight: .bold))
+                .foregroundStyle(primary ? Color.black : Color.white)
+                .frame(width: 28, height: 28)
+                .background(primary ? Color.mint : Color.white.opacity(0.16), in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .help(title)
     }
 
     private var tint: Color {
-        pill.phase == .failed ? Color(red: 0.55, green: 0.08, blue: 0.08) : .black
+        pill.phase == .failed ? Color(red: 0.52, green: 0.07, blue: 0.1) : Color(white: 0.055)
     }
+}
 
-    /// Center-weighted envelope × the mic level, with a per-bar wobble so it looks alive.
-    private func barHeight(_ i: Int, t: TimeInterval, level: CGFloat) -> CGFloat {
-        switch pill.phase {
-        case .listening(live: true):
-            let center = CGFloat(Self.barCount - 1) / 2
-            let envelope = 0.35 + 0.65 * (1 - abs(CGFloat(i) - center) / (center + 1))
-            let wobble = 0.6 + 0.4 * sin(t * (7 + Double(i) * 1.3) + Double(i) * 1.7)
-            let idle = 0.08 * (0.5 + 0.5 * sin(t * 2.4 + Double(i) * 0.8)) // a faint breath in silence
-            let amount = max(level * envelope * wobble, idle)
-            return Self.minBar + (Self.maxBar - Self.minBar) * amount
-        default:
-            return Self.minBar
+struct WaveformBars: View {
+    let phase: FlowPill.Phase
+    let level: Float
+    let time: TimeInterval
+
+    var body: some View {
+        HStack(spacing: 3) {
+            ForEach(0..<13, id: \.self) { index in
+                Capsule()
+                    .fill(.white)
+                    .frame(width: 3, height: height(index))
+                    .opacity(opacity(index))
+            }
         }
+        .accessibilityHidden(true)
     }
 
-    private func barOpacity(_ i: Int, t: TimeInterval) -> Double {
-        switch pill.phase {
-        case .listening(live: false):
-            return 0.5 // waiting for the mic
-        case .transcribing:
-            // A highlight sweeping left to right while the text is produced.
-            return 0.35 + 0.65 * max(0, sin(t * 7 - Double(i) * 0.55))
-        default:
-            return 1
+    private func height(_ index: Int) -> CGFloat {
+        guard phase == .listening(live: true) || phase == .preview else { return 3 }
+        let i = Double(index)
+        let envelope = 1 - 0.105 * abs(i - 6)
+        let movement = 0.68 + 0.32 * sin(time * (6 + i * 0.8) + i * 1.7)
+        return 3 + 19 * Double(level) * envelope * movement
+    }
+
+    private func opacity(_ index: Int) -> Double {
+        switch phase {
+        case .listening(live: false): 0.42
+        case .transcribing: 0.34 + 0.66 * max(0, sin(time * 7 - Double(index) * 0.5))
+        default: 1
         }
-    }
-
-    private func shakeOffset(at date: Date) -> CGFloat {
-        guard pill.phase == .cancelled || pill.phase == .failed else { return 0 }
-        let elapsed = date.timeIntervalSince(pill.shakeStart)
-        guard elapsed < 0.35 else { return 0 }
-        return sin(elapsed * 55) * 6 * (1 - elapsed / 0.35)
     }
 }

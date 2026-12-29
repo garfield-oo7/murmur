@@ -24,7 +24,7 @@ nonisolated enum FocusedField {
     /// apps, and Firefox reports only its window. With `asksForTree`, an Electron app that
     /// reports no focused element is asked to build it (once per process, unless the request
     /// timed out), Firefox is asked for its full tree, and the next read finds the field.
-    static func read(pid: pid_t, asksForTree: Bool) -> Read? {
+    static func read(pid: pid_t, asksForTree: Bool, includeTextBox: Bool = false) -> Read? {
         if IsSecureEventInputEnabled() {
             note("secure input on (pid \(pid))")
             return nil
@@ -53,7 +53,8 @@ nonisolated enum FocusedField {
         } else {
             note("pid \(pid): \(subrole)")
         }
-        return Read(element: element, subrole: subrole, textBox: textBox(of: element))
+        return Read(element: element, subrole: subrole,
+                    textBox: includeTextBox && subrole != .secure ? textBox(of: element) : nil)
     }
 
     private static let textRoles: Set<String> = [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole]
