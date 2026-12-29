@@ -8,6 +8,7 @@ nonisolated final class LevelMeter: Sendable {
     private struct State {
         var level: Float = 0
         var peakDB: Float = -160
+        var lastLoud: ContinuousClock.Instant?, last: ContinuousClock.Instant?
     }
     private let state = Mutex(State())
 
@@ -15,6 +16,9 @@ nonisolated final class LevelMeter: Sendable {
     /// Loudest RMS seen since the last reset, in dBFS. For the log: tells "mic heard
     /// nothing" apart from "speech not recognized".
     var peakDB: Float { state.withLock { $0.peakDB } }
+
+    /// Time between the last buffer within 20 dB of the loudest and the last buffer, to one buffer (0.1 s).
+    var quietAtEnd: Duration? { state.withLock { s in s.lastLoud.flatMap { loud in s.last.map { $0 - loud } } } }
 
     func reset() { state.withLock { $0 = State() } }
 
@@ -33,6 +37,8 @@ nonisolated final class LevelMeter: Sendable {
         let target = min(max((db - Self.floorDB()) / 35, 0), 1)
         state.withLock {
             $0.peakDB = max($0.peakDB, db)
+            $0.last = .now
+            if db >= $0.peakDB - 20 { $0.lastLoud = $0.last }
             // Fast attack, slower release, so bars jump with syllables and fall gently.
             $0.level = target > $0.level ? target : $0.level * 0.82 + target * 0.18
         }

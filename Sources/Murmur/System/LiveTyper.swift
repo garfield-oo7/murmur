@@ -51,6 +51,8 @@ final class LiveTyper {
     private var placed: Placed?
     /// Live words may still be written. Off after a failed check, at release and at Esc.
     private var live = true
+    /// The user is waiting for something else: don't wait for the app to show the typed text.
+    private var hurried = false
     /// Hard stop after teardown timeout or cancellation: never post another keystroke.
     private var aborted = false
     /// Preserved if a live edit aborted mid-dictation (even if deletes emptied `placed.typed`).
@@ -91,6 +93,7 @@ final class LiveTyper {
         stopLive()
         await enqueue {
             guard let placed = self.placed, !placed.typed.isEmpty else { return }
+            self.hurried = true
             if let reason = await self.refusalAfterRetries() {
                 Self.log.notice("not erasing: \(reason, privacy: .public)")
                 return
@@ -101,6 +104,9 @@ final class LiveTyper {
     }
 
     // MARK: Writing
+
+    /// The key was pressed again, or Esc: decide on the final text at the next look.
+    func hurry() { hurried = true }
 
     /// Hard-stops any in-flight or queued deletes/typing so a timed-out teardown can never
     /// post keystrokes after a new session starts.
@@ -202,7 +208,7 @@ final class LiveTyper {
                     Self.log.notice("stopped typing live: \(reason, privacy: .public)")
                 }
                 return
-            case .refused(let reason):
+            case .refused(let reason), .mismatch(let reason):
                 live = false
                 abortReason = abortReason ?? reason
                 Self.log.notice("stopped typing live: \(reason, privacy: .public)")
@@ -230,7 +236,12 @@ final class LiveTyper {
                 return .nothingTyped
             }
             let target = text.isEmpty ? "" : current.space + text
-            if let reason = await apply(LiveEdit.reconcileEdit(from: current.typed, to: target)) {
+            if let reason = await replaceChangedWords(with: target) {
+                abortReason = abortReason ?? reason
+                return .leftAsIs(reason)
+            }
+            guard let current = self.placed else { return .written }
+            if let reason = await apply(LiveEdit.reconcileEdit(from: current.typed, to: target), last: true) {
                 abortReason = abortReason ?? reason
                 return .leftAsIs(reason)
             }
@@ -243,26 +254,114 @@ final class LiveTyper {
         return .nothingTyped
     }
 
+    /// `defaults write io.github.garfield-oo7.Murmur replacesOnlyChangedWords -bool NO` goes back to
+    /// deleting to the first change.
+    private static var replacesOnlyChangedWords: Bool {
+        UserDefaults.standard.object(forKey: "replacesOnlyChangedWords") as? Bool ?? true
+    }
+    /// Where replacing only the changed words was tested. Elsewhere it can go wrong unseen: Terminal
+    /// shows a selection but types at the prompt's caret.
+    private static func takesSelections(_ pid: pid_t) -> Bool {
+        NSRunningApplication(processIdentifier: pid)?.bundleIdentifier?.hasPrefix("com.t3tools.") == true
+    }
+
+    /// Replaces only the words that changed, where the field allows it. `placed.typed` ends as what is
+    /// in the field: `target`, or, where nothing was touched, the live words, for `apply` to finish.
+    /// Returns why it had to stop, nil otherwise.
+    private func replaceChangedWords(with target: String) async -> String? {
+        guard Self.replacesOnlyChangedWords, !target.isEmpty, let placed, let pid = placed.pid, Self.takesSelections(pid) else { return nil }
+        // Adding words at the end needs no selection.
+        guard LiveEdit.reconcileEdit(from: placed.typed, to: target).deleting > 0 else { return nil }
+        let (field, typed, anchor) = (placed.field, placed.typed, placed.anchor)
+        let read = await Task.detached { () -> TextInserter.CaretMatch?? in
+            TextInserter.matchedTextBeforeCaret(typed, anchor: anchor, in: field)
+        }.value
+        guard case .some(.some(let match)) = read else { return nil }
+        let started = ContinuousClock.now
+        let outcome = await PieceEditor.edit(Box(typer: self), typed: match.text, at: match.anchor, to: target)
+        switch outcome {
+        case .done:
+            self.placed?.typed = target
+            self.placed?.anchor = match.anchor
+            Self.log.notice("replaced only the changed words in \(ms(ContinuousClock.now - started), privacy: .public)")
+            return nil
+        case .untouched:
+            self.placed?.typed = match.text
+            self.placed?.anchor = match.anchor
+            return nil
+        case .stopped(let reason, let text):
+            self.placed?.typed = text
+            return reason
+        }
+    }
+
+    /// The field being dictated into, for `PieceEditor`.
+    private final class Box: EditableField {
+        private let typer: LiveTyper
+        init(typer: LiveTyper) { self.typer = typer }
+
+        private func read<T: Sendable>(_ body: @escaping @Sendable (TextInserter.Field) -> T?) async -> T? {
+            guard let field = typer.placed?.field else { return nil }
+            return await Task.detached { body(field) }.value
+        }
+        func select(_ range: Range<Int>) async -> Bool {
+            // In T3, selecting takes the focus. Never while a password is being typed somewhere.
+            guard !typer.aborted, !IsSecureEventInputEnabled() else { return false }
+            return await read { TextInserter.select(range, in: $0) } ?? false
+        }
+        func selection() async -> Range<Int>? { await read { TextInserter.selection(in: $0) } }
+        func text(in range: Range<Int>) async -> String? { await read { TextInserter.text(in: range, of: $0) } }
+        func refusal() async -> String? {
+            guard var field = typer.placed?.field, let pid = typer.placed?.pid else { return "no active field" }
+            let same = field
+            if let reason = await typer.midEditRecheck(expectedField: &field, expectedPID: pid, afterDeletes: false) { return reason }
+            // The offsets belong to the old element.
+            return field == same ? nil : "the field was replaced while editing"
+        }
+        func type(_ chunk: String) async -> Bool {
+            guard !typer.aborted, !IsSecureEventInputEnabled(), let pid = typer.placed?.pid,
+                  NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return false }
+            TextInserter.postText(Array(chunk.utf16), source: typer.source)
+            try? await Task.sleep(for: .milliseconds(5))
+            return true
+        }
+    }
+
     private enum Refusal {
         /// The app didn't answer the focus read in time; it may on the next try.
         case noAnswer
         case refused(String)
+        /// The text before the caret isn't what Murmur typed, or the app doesn't show it yet.
+        case mismatch(String)
     }
 
     private static let retryDelay: Duration = .milliseconds(250)
 
     /// `refusal` with the caret checked, asking again a few times while the app doesn't answer.
     private func refusalAfterRetries() async -> String? {
-        for _ in 0..<4 {
+        let began = ContinuousClock.now
+        var unanswered = 0, mismatched = false
+        while unanswered < 4 {
             guard let placed else { return "no active field" }
             switch await refusal(placed, checkingCaret: true) {
-            case nil: return nil
+            case nil:
+                if mismatched { Self.log.notice("the typed text was there after all, after \(ms(ContinuousClock.now - began), privacy: .public)") }
+                return nil
             case .refused(let reason): return reason
-            case .noAnswer: try? await Task.sleep(for: Self.retryDelay)
+            case .mismatch(let reason):
+                // Of 7 mismatches while speaking, 2 were gone by the release: the app's text just lagged.
+                mismatched = true
+                guard ContinuousClock.now - began < Self.mismatchLimit, !aborted, !hurried else { return reason }
+                try? await Task.sleep(for: .milliseconds(100))
+            case .noAnswer:
+                unanswered += 1
+                try? await Task.sleep(for: Self.retryDelay)
             }
         }
         return "the app didn't answer which field has focus"
     }
+    /// The last look for what Murmur typed starts by now; one takes 0.1 s, more in a slow app.
+    private static let mismatchLimit: Duration = .milliseconds(800)
 
     /// Why the field may not be written now, nil if it may: the field of the first write must
     /// still have focus in the frontmost app (or have regenerated inside the same app with
@@ -313,7 +412,15 @@ final class LiveTyper {
             self.placed?.typed = matched.text
             self.placed?.anchor = matched.anchor
         case .some(nil):
-            return .refused("the text before the caret is not what Murmur typed")
+            // The shape of the mismatch, never the words: these failures left nothing to explain them.
+            let found = await Task.detached { () -> (String, Bool)? in
+                guard let at = TextInserter.selection(in: field) else { return nil }
+                let start = max(0, at.lowerBound - typed.utf16.count - 8)
+                return TextInserter.text(in: start..<at.lowerBound, of: field).map { ($0, at.isEmpty) }
+            }.value
+            let shape = found.map { LiveEdit.mismatch(typed: typed, beforeCaret: $0.0) + ($0.1 ? "" : ", text selected") } ?? "unreadable"
+            Self.log.notice("typed text not found before the caret: \(shape, privacy: .public)")
+            return .mismatch("the text before the caret is not what Murmur typed")
         case nil:
             break
         }
@@ -415,7 +522,8 @@ final class LiveTyper {
     /// Posts the edit, keeping `placed.typed` exact after every step. Revalidates secure input
     /// and frontmost app on every step, tolerates transient AX timeouts and same-app non-secure
     /// element re-renders so deletes don't leave text cut short, and never posts after `abort()`.
-    private func apply(_ edit: LiveEdit.Edit) async -> String? {
+    /// `last`: nothing reads the field after this edit.
+    private func apply(_ edit: LiveEdit.Edit, last: Bool = false) async -> String? {
         guard !aborted, let initialPlaced = placed, !edit.isEmpty else {
             return aborted ? "cancelled" : nil
         }
@@ -470,7 +578,7 @@ final class LiveTyper {
             }
         }
         if failure == nil {
-            for (index, chunk) in Self.chunks(of: edit.typing).enumerated() {
+            for (index, chunk) in LiveEdit.chunks(of: edit.typing).enumerated() {
                 if aborted {
                     failure = "cancelled"
                     break
@@ -496,7 +604,16 @@ final class LiveTyper {
         }
         if suspended && postedDelete && !aborted {
             // The window server may route the last ⌫ after posting returns.
-            try? await Task.sleep(for: .milliseconds(80))
+            if last {
+                // The cancel keys stay off as long, but nobody waits for it.
+                suspended = false
+                Task { [suspendCancelKeys] in
+                    try? await Task.sleep(for: .milliseconds(80))
+                    suspendCancelKeys(false)
+                }
+            } else {
+                try? await Task.sleep(for: .milliseconds(80))
+            }
         }
         return failure
     }
@@ -554,21 +671,5 @@ final class LiveTyper {
             }
         }
         return "focus moved while editing (\(TextInserter.describe(now)))"
-    }
-
-    /// Up to 20 UTF-16 units each (some apps truncate longer strings per event), never
-    /// splitting a character.
-    private static func chunks(of text: String) -> [String] {
-        var chunks: [String] = []
-        var chunk = ""
-        for character in text {
-            if !chunk.isEmpty, chunk.utf16.count + character.utf16.count > 20 {
-                chunks.append(chunk)
-                chunk = ""
-            }
-            chunk.append(character)
-        }
-        if !chunk.isEmpty { chunks.append(chunk) }
-        return chunks
     }
 }

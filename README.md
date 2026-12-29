@@ -3,7 +3,7 @@
 On-device voice dictation for macOS 27. Hold **Option+D**, speak, and release: your words are typed wherever the text cursor is, in any app.
 
 - Uses Apple's on-device speech models (`SpeechAnalyzer` + `SpeechTranscriber`, or `DictationTranscriber` in Settings), so audio never leaves your Mac
-- Hold-to-talk with a pill in the bottom-right corner whose bars react to your voice
+- Hold-to-talk with a pill just above the text box whose bars react to your voice
 - Inserts text into any app (paste with clipboard restore, falling back to the Accessibility API and typed keystrokes)
 
 **Status:** early development.
@@ -40,7 +40,7 @@ It quits Murmur, removes the login item, the app, its settings, your vocabulary 
 - **Let go** to finish. The text is typed where your text cursor is, and a *pop* confirms it. The last dictation also stays in Murmur's menu (🎙 in the menu bar) with **Copy Last Dictation**.
 - Murmur pastes through the clipboard and puts back what you had copied. The dictation is marked as temporary, so clipboard managers that follow the nspasteboard.org convention skip it. If an app doesn't like pasting, switch **Insert text by** in Settings.
 - Password fields (and Terminal with Secure Keyboard Entry) block typed input on purpose. Murmur then leaves the text in its menu.
-- While you hold the shortcut, a small **waveform pill** in the bottom-right corner of the screen shows Murmur is listening. Its bars follow your voice, then shimmer while the text is produced. It never takes focus from your app.
+- While you hold the shortcut, a small **waveform pill** just above the text box shows Murmur is listening. It moves up as the box grows. With no text box, or one that fills the screen, it sits at the bottom center. Its bars follow your voice, then shimmer while the text is produced. It never takes focus from your app.
 - **Type words as you speak** (on by default, in Settings): while you hold the shortcut, Murmur types what it hears into the focused text field about half a second behind your voice, so the field wraps and grows as if you were typing. Words that are still a guess are typed too and fixed in place as the recognizer settles them. When you let go, Murmur turns the words into the final text (vocabulary fixes included), as long as the same field still has focus with the text cursor right after its words. If focus has moved, Murmur stops typing and leaves the words where they are; the final text is in its menu. Murmur never types a line break while you speak, so it can't send a message. With the setting off, nothing is typed until you let go and the text goes in at once, as set by **Insert text by**.
 
   Murmur checks the focused field through the Accessibility API before the first word, and checks before every later change that the same field has focus and secure input is off. It types nothing into a password field. Electron apps like T3 Code and Slack only share their text fields after Murmur turns on their accessibility support, which costs the app some memory and CPU while it runs.

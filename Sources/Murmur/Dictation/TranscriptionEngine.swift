@@ -29,12 +29,13 @@ enum TranscriptionEngine {
     /// drops words at the edges. It ignores recognition hints, so vocabulary only fixes its
     /// output afterwards; DictationTranscriber takes the hints.
     enum Kind: String, CaseIterable, Identifiable {
-        case dictation, speech, mixed
+        case dictation, speech, voted, mixed
         var id: String { rawValue }
         var title: String {
             switch self {
             case .dictation: "Dictation (takes vocabulary hints)"
             case .speech: "Transcription (more accurate)"
+            case .voted: "Transcription, heard three ways (most accurate)"
             case .mixed: "English + Hinglish"
             }
         }
@@ -52,6 +53,10 @@ enum TranscriptionEngine {
     static var usesFastResults: Bool {
         ProcessInfo.processInfo.environment["MURMUR_FAST_RESULTS"] == "1"
     }
+
+    /// Whether a dictation runs the preview recognizer: to show words live, and as a voter in `.voted`
+    /// even when nothing shows them.
+    static func needsPreview(_ kind: Kind, live: Bool) -> Bool { !usesFastResults && (live || kind == .voted) }
 
     static func makeAnalyzer(for module: any SpeechModule, vocabulary: Vocabulary) async throws -> SpeechAnalyzer {
         let analyzer = SpeechAnalyzer(modules: [module], options: options)
@@ -83,10 +88,15 @@ enum TranscriptionEngine {
                 : (liveResults ? [.volatileResults] : [])
             return SpeechTranscriber(locale: locale, transcriptionOptions: [],
                                      reportingOptions: reporting, attributeOptions: [])
+        case .voted:
+            return wordModule(locale, reporting: [.fastResults])
         case .mixed:
             return wordModule(locale)
         }
     }
+
+    /// `.voted`: the second opinion, the same model without fast results, hearing slower audio.
+    static func makeSecondOpinionModule() -> SpeechTranscriber { wordModule(locale) }
 
     /// The second recognizer for `.mixed`: Apple's multilingual Indian model, which writes
     /// Hindi in Latin script ("mujhe kal ki meeting ke liye") and keeps English words English.
@@ -94,8 +104,8 @@ enum TranscriptionEngine {
     static func makeHinglishModule() -> SpeechTranscriber { wordModule(hinglishLocale) }
 
     /// Final results only, with per-word confidence and timing for `WordFusion`.
-    private static func wordModule(_ locale: Locale) -> SpeechTranscriber {
-        SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [],
+    private static func wordModule(_ locale: Locale, reporting: Set<SpeechTranscriber.ReportingOption> = []) -> SpeechTranscriber {
+        SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: reporting,
                           attributeOptions: [.transcriptionConfidence, .audioTimeRange])
     }
 
@@ -131,14 +141,16 @@ enum TranscriptionEngine {
     /// times let the caption show only its words for audio the primary hasn't settled yet.
     static func makeLivePreviewModule() -> DictationTranscriber {
         DictationTranscriber(locale: locale, contentHints: [], transcriptionOptions: [.punctuation],
-                             reportingOptions: [.volatileResults, .frequentFinalization], attributeOptions: [.audioTimeRange])
+                             reportingOptions: [.volatileResults, .frequentFinalization],
+                             attributeOptions: [.audioTimeRange, .transcriptionConfidence])
     }
 
     /// Every result of either transcriber. A result counts as settled when the
     /// recognizer says so, or when it ends before the point up to which results are
     /// final (on a reused analyzer, `finalize(through:)` results can arrive with
     /// `isFinal == false`).
-    static func results(of module: any SpeechModule) -> AsyncThrowingStream<LiveTranscript.Segment, any Error> {
+    /// `onFailure` hears about an error at once, even before anyone reads the stream.
+    static func results(of module: any SpeechModule, onFailure: (() -> Void)? = nil) -> AsyncThrowingStream<LiveTranscript.Segment, any Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 func segment(_ range: CMTimeRange, _ text: AttributedString, _ isFinal: Bool,
@@ -151,7 +163,7 @@ enum TranscriptionEngine {
                         let part = String(text[run.range].characters)
                         if let time = run.audioTimeRange, time.start.isNumeric, time.end.isNumeric,
                            part.contains(where: { $0.isLetter || $0.isNumber }) {
-                            words.append(RecognizedWord(text: lead + part, confidence: 0, start: time.start.seconds, end: time.end.seconds))
+                            words.append(RecognizedWord(text: lead + part, confidence: run.transcriptionConfidence ?? 0, start: time.start.seconds, end: time.end.seconds))
                             lead = ""
                         } else if words.isEmpty {
                             lead += part
@@ -175,6 +187,7 @@ enum TranscriptionEngine {
                     }
                     continuation.finish()
                 } catch {
+                    onFailure?()
                     continuation.finish(throwing: error)
                 }
             }

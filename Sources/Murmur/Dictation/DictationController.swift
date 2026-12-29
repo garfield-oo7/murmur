@@ -40,6 +40,8 @@ final class DictationController {
     let meter = LevelMeter()
     /// Analyzer with the vocabulary compiled in, reused across dictations.
     @ObservationIgnored let recognizer = PersistentRecognizer()
+    /// The next dictation's recognizers, made while idle.
+    @ObservationIgnored let spares = SpareRecognizers()
     @ObservationIgnored let pill: FlowPill
     let history = DictationHistory()
 
@@ -101,6 +103,7 @@ final class DictationController {
             // the current dictation finishes instead of getting silently dropped.
             keyIsDown = true
             pendingPress = PendingPress(modifiers: modifiers, app: NSWorkspace.shared.frontmostApplication)
+            typer?.hurry()
             return true
         case .starting, .listening:
             return false
@@ -211,6 +214,22 @@ final class DictationController {
         }
     }
 
+    /// How the user writes, from their own dictation history; it only breaks ties in `.voted`.
+    private var wordModel: WordModel?
+    private var wordModelBuilt: ContinuousClock.Instant?
+
+    /// Rebuilds the word model in the background, at most twice a day. The dictation being started
+    /// uses the one already there.
+    func refreshWordModel() {
+        guard TranscriptionEngine.Kind.current == .voted, wordModelBuilt.map({ .now - $0 > .seconds(12 * 3600) }) ?? true else { return }
+        wordModelBuilt = .now
+        Task {
+            wordModel = await Task.detached(priority: .utility) {
+                WordModel(texts: HistoryFile().load().filter { $0.outcome == .inserted }.map(\.text))
+            }.value
+        }
+    }
+
     private func startSession() {
         pressedAt = .now
         state = .starting
@@ -218,7 +237,9 @@ final class DictationController {
         meter.reset()
         pill.listening()
 
-        let session = DictationSession(pressedAt: pressedAt, recognizer: recognizer, meter: meter, testAudio: testAudio)
+        refreshWordModel()
+        let session = DictationSession(pressedAt: pressedAt, recognizer: recognizer, spares: spares, wordModel: wordModel,
+                                       meter: meter, testAudio: testAudio)
         self.session = session
         evidence = TextInserter.Evidence()
         let typer = insertsText && (typesLive ?? LiveTyper.isEnabled)
@@ -320,7 +341,7 @@ final class DictationController {
                     }
                     await self.logLanded(text, pid: app?.processIdentifier)
                 case .leftAsIs(let reason):
-                    let message = "The field changed while you spoke (\(reason)), so Murmur left the words as they were. The text is in Murmur's menu."
+                    let message = "The field changed while you spoke (\(reason)), so Murmur stopped correcting the words. The full text is in Murmur's menu."
                     if !text.isEmpty {
                         record(text, .notInserted, message)
                     }
@@ -337,7 +358,10 @@ final class DictationController {
                 if self.session === session {
                     if let failureMessage {
                         // Never play happy "Pop" when text did not land; warn immediately.
+                        // A press that is already waiting still starts: its words would be lost.
+                        let waiting = self.pendingPress
                         self.fail(message: failureMessage)
+                        self.pendingPress = waiting
                         self.reset()
                     } else {
                         if didInsert { Sound.stop.play() }
@@ -377,6 +401,7 @@ final class DictationController {
         }
         guard let session, state != .idle else { return }
         let oldTyper = typer
+        oldTyper?.hurry()
         let oldStart = startTask
         let prevTeardown = teardownTask
         let prevTeardownTyper = teardownTyper
@@ -406,7 +431,7 @@ final class DictationController {
     // MARK: Focus
 
     /// Reads every 0.5 s until the text is in which field has focus and whether it is a
-    /// password field, for the check before writing. `asksForTree`: Electron apps and Firefox
+    /// password field, for the check before writing, and where it is, for the pill. `asksForTree`: Electron apps and Firefox
     /// are asked to expose their text fields.
     private func trackFocus(of session: DictationSession, asksForTree: Bool) {
         focusTask?.cancel()
@@ -415,6 +440,11 @@ final class DictationController {
                 let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
                 let read = await Task.detached { pid.flatMap { FocusedField.read(pid: $0, asksForTree: asksForTree) } }.value
                 guard !Task.isCancelled, self.session === session else { return }
+                self.pill.follow(read?.textBox.flatMap { box in
+                    NSScreen.screens.first.map {
+                        PillPlacement.appKitRect(fromAccessibility: box, primaryScreenHeight: $0.frame.height)
+                    }
+                })
                 var owner: pid_t = 0
                 if let read, AXUIElementGetPid(read.element, &owner) == .success {
                     self.evidence.record(read.subrole, about: TextInserter.Field(pid: owner, element: read.element))
@@ -454,6 +484,19 @@ final class DictationController {
             latencyMs: Int(session.timings.releaseToText / .milliseconds(1))))
     }
 
+    /// Whether a dictation shows or types its words while they are spoken.
+    private var wantsLiveText: Bool { (insertsText && (typesLive ?? LiveTyper.isEnabled)) || logsTranscripts }
+
+    /// Makes the next dictation's recognizers, or drops ones another engine left behind. Called
+    /// at launch, when a dictation ends and when the engine changes. A press that comes first, or
+    /// after a vocabulary or live-typing change, builds its own as before.
+    func prepareSpare() async {
+        guard SpareRecognizers.isOn else { return spares.release() }
+        guard state == .idle else { return }
+        let vocabulary = Vocabulary.load()
+        await spares.prepare(.init(vocabulary: vocabulary, live: wantsLiveText), vocabulary: vocabulary)
+    }
+
     private func reset() {
         session = nil
         typer = nil
@@ -464,6 +507,8 @@ final class DictationController {
             hotkeyModifiers = pending.modifiers
             targetApp = NSWorkspace.shared.frontmostApplication ?? pending.app
             startSession()
+        } else {
+            Task { await prepareSpare() }
         }
         relaunchIfMicrophoneStuck()
     }
@@ -507,7 +552,8 @@ final class DictationController {
             first timestamp \(t.firstTimestamp ?? -1, format: .fixed(precision: 3), privacy: .public)s, \
             unsettled en \(seconds(t.englishTail), privacy: .public) hi \(seconds(t.hinglishTail), privacy: .public), \
             finalize en \(t.englishFinalize.map(ms) ?? "–", privacy: .public) hi \(t.hinglishFinalize.map(ms) ?? "–", privacy: .public), \
-            release→text \(ms(t.releaseToText), privacy: .public)
+            release→text \(ms(t.releaseToText), privacy: .public), \
+            quiet before release \(t.quietAtEnd.map(ms) ?? "–", privacy: .public)
             """)
     }
 }

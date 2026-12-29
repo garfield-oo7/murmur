@@ -244,6 +244,13 @@ public struct LiveTranscript: Sendable {
         return best.cut
     }
 
+    /// Everything heard so far as words to vote on.
+    public var votes: [PassVote.Word] {
+        PassVote.words(runs: (finals + (pending.map { [$0] } ?? [])).flatMap { segment in
+            segment.words.isEmpty ? [(segment.text, 0.5)] : segment.words.map { ($0.text, $0.confidence) }
+        })
+    }
+
     /// Everything heard so far. When the key is released this is the dictation: any
     /// guess the recognizer never settled is kept rather than dropped.
     public var text: String {

@@ -1,8 +1,9 @@
 import AppKit
+import MurmurCore
 import SwiftUI
 
-/// The recording indicator: a small dark capsule in the bottom-right corner of the screen
-/// whose white bars follow the microphone level.
+/// The recording indicator: a small dark capsule just above the text box you dictate into
+/// (bottom center of the screen without one) whose white bars follow the microphone level.
 @Observable
 final class FlowPill {
     enum Phase: Equatable {
@@ -22,6 +23,10 @@ final class FlowPill {
 
     @ObservationIgnored private var panel: NSPanel?
     @ObservationIgnored private var hideTask: Task<Void, Never>?
+    /// The text box being dictated into, in AppKit coordinates.
+    @ObservationIgnored private var field: CGRect?
+    /// The panel appears once the text box has been looked up, so it doesn't jump there.
+    @ObservationIgnored private var awaitingField: Task<Void, Never>?
 
     init(meter: LevelMeter) {
         self.meter = meter
@@ -35,8 +40,24 @@ final class FlowPill {
 
     func listening() {
         guard isEnabled else { return }
-        show()
         phase = .listening(live: false)
+        guard panel?.isVisible != true else { return show() }
+        hideTask?.cancel()
+        field = nil
+        awaitingField?.cancel()
+        awaitingField = Task {
+            try? await Task.sleep(for: Self.fieldLimit)
+            guard !Task.isCancelled else { return }
+            show()
+        }
+    }
+
+    /// The text box with focus, read again while you dictate because it moves and grows with the
+    /// words. Nil, no box or a slow app, leaves the pill where it is.
+    func follow(_ field: CGRect?) {
+        guard case .listening = phase else { return }
+        if let field { self.field = field }
+        if awaitingField != nil { show() } else if let panel, panel.isVisible { position(panel) }
     }
 
     func micLive() {
@@ -69,8 +90,13 @@ final class FlowPill {
 
     // MARK: Window
 
+    /// How long the pill waits for the text box before it appears at the bottom center.
+    private static let fieldLimit: Duration = .milliseconds(150)
+
     private func show() {
         hideTask?.cancel()
+        awaitingField?.cancel()
+        awaitingField = nil
         // A fresh window each time the pill appears. macOS doesn't reliably add a
         // hidden all-Spaces window to full-screen Spaces created after it was first
         // shown, so a reused panel can end up missing from the Space you're on.
@@ -86,6 +112,8 @@ final class FlowPill {
 
     private func hide(after delay: Duration) {
         hideTask?.cancel()
+        awaitingField?.cancel()
+        awaitingField = nil
         hideTask = Task {
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled else { return }
@@ -102,8 +130,6 @@ final class FlowPill {
     private static let margin: CGFloat = 14
     private static let panelSize = CGSize(width: PillView.capsuleSize.width + 2 * margin,
                                           height: PillView.capsuleSize.height + 2 * margin)
-    /// From the capsule to the screen's right edge and to the Dock or the bottom edge.
-    private static let inset: CGFloat = 20
 
     private func makePanel() -> NSPanel {
         let panel = NSPanel(contentRect: CGRect(origin: .zero, size: Self.panelSize),
@@ -122,12 +148,14 @@ final class FlowPill {
         return panel
     }
 
-    /// The bottom-right corner of the screen you're working on, above the Dock.
     private func position(_ panel: NSPanel) {
-        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
-        let frame = screen.visibleFrame
-        let offset = Self.inset - Self.margin
-        panel.setFrameOrigin(CGPoint(x: frame.maxX - offset - Self.panelSize.width, y: frame.minY + offset))
+        let onField = field.flatMap { field in
+            NSScreen.screens.first { $0.frame.contains(CGPoint(x: field.midX, y: field.midY)) }
+        }
+        guard let screen = onField ?? NSScreen.main ?? NSScreen.screens.first else { return }
+        let capsule = PillPlacement.origin(capsule: PillView.capsuleSize, field: field, screen: screen.visibleFrame)
+        let origin = CGPoint(x: capsule.x - Self.margin, y: capsule.y - Self.margin)
+        if panel.frame.origin != origin { panel.setFrameOrigin(origin) }
     }
 }
 
