@@ -7,6 +7,26 @@ import Synchronization
 // Everything here is explicitly nonisolated: the target defaults to MainActor
 // isolation, but audio arrives on capture and realtime threads.
 
+/// A converter produces a fresh buffer for every block. After handoff, all consumers
+/// treat the samples as immutable. A second pass can read the same PCM before Speech
+/// wraps it in an AnalyzerInput, whose buffer getter would make another copy.
+nonisolated struct ConvertedAudio: @unchecked Sendable {
+    let buffer: AVAudioPCMBuffer
+    let startTime: CMTime?
+    var input: AnalyzerInput { AnalyzerInput(buffer: buffer, bufferStartTime: startTime) }
+
+    // Both speech modules request mono Int16. AnalyzerInput traps on the mic’s Float32 format.
+    static func supports(_ format: AVAudioFormat) -> Bool {
+        format.commonFormat == .pcmFormatInt16 && format.channelCount == 1
+    }
+
+    init?(buffer: AVAudioPCMBuffer, startTime: CMTime?) {
+        guard Self.supports(buffer.format), buffer.frameLength > 0 else { return nil }
+        self.buffer = buffer
+        self.startTime = startTime
+    }
+}
+
 /// The stream handed to `SpeechAnalyzer.start(inputSequence:)`. We own it (rather than
 /// passing a provider's sequence straight through) so that releasing the hotkey ends
 /// the input deterministically.
@@ -27,6 +47,8 @@ nonisolated final class InputPipe: Sendable {
     private struct PipeState {
         var stats = Stats()
         var mirrors: [AsyncStream<AnalyzerInput>.Continuation] = []
+        var pendingSamples: AsyncStream<ConvertedAudio>?
+        var samples: AsyncStream<ConvertedAudio>.Continuation?
         var finished = false
         var retainsInputs = true
         /// Where the audio so far ends, and in what format.
@@ -63,19 +85,36 @@ nonisolated final class InputPipe: Sendable {
         return mirror
     }
 
-    func yield(_ input: AnalyzerInput) {
+    /// Opt in before starting the source so early audio is available during recognizer setup.
+    func prepareSamples() {
+        state.withLock {
+            guard !$0.finished, $0.samples == nil else { return }
+            ($0.pendingSamples, $0.samples) = AsyncStream.makeStream(of: ConvertedAudio.self)
+        }
+    }
+
+    func takeSamples() -> AsyncStream<ConvertedAudio>? {
+        state.withLock { $0.pendingSamples.take() }
+    }
+
+    func yield(_ audio: ConvertedAudio) { yield(audio.input, samples: audio) }
+    func yield(_ input: AnalyzerInput) { yield(input, samples: nil) }
+
+    private func yield(_ input: AnalyzerInput, samples: ConvertedAudio?) {
         let isFirst = state.withLock {
+            guard !$0.finished else { return false }
             $0.stats.buffers += 1
             $0.stats.seconds += input.bufferDuration.seconds
             $0.end = (input.bufferStartTime.map { $0 + input.bufferDuration }, input.bufferFormat)
             if $0.retainsInputs { $0.stats.inputs.append(input) }
             for mirror in $0.mirrors { mirror.yield(input) }
+            if let samples { $0.samples?.yield(samples) }
+            continuation.yield(input)
             guard $0.stats.firstAt == nil else { return false }
             $0.stats.firstAt = .now
             $0.stats.firstStartTime = input.bufferStartTime
             return true
         }
-        continuation.yield(input)
         if isFirst, let handler = firstBufferHandler.withLock({ $0.take() }) { handler() }
     }
 
@@ -85,6 +124,10 @@ nonisolated final class InputPipe: Sendable {
         state.withLock {
             $0.retainsInputs = false
             $0.stats.inputs = []
+            if $0.pendingSamples != nil {
+                $0.pendingSamples = nil
+                $0.samples.take()?.finish()
+            }
         }
     }
 
@@ -95,31 +138,34 @@ nonisolated final class InputPipe: Sendable {
     /// hears one dictation: on a shared one it could overlap the next press.
     func closeWithSilence(_ seconds: Double) { state.withLock { $0.closingSilence = seconds } }
 
-    private func silence() -> AnalyzerInput? {
-        state.withLock {
-            guard !$0.finished, $0.closingSilence > 0, let (time, format) = $0.end,
-                  let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount($0.closingSilence * format.sampleRate))
-            else { return nil }
-            buffer.frameLength = buffer.frameCapacity
-            for channel in UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList) {
-                if let data = channel.mData { memset(data, 0, Int(channel.mDataByteSize)) }
-            }
-            let input = AnalyzerInput(buffer: buffer, bufferStartTime: time)
-            for mirror in $0.mirrors { mirror.yield(input) }
-            return input
+    private static func silence(after state: PipeState) -> ConvertedAudio? {
+        guard state.closingSilence > 0, let (time, format) = state.end,
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(state.closingSilence * format.sampleRate))
+        else { return nil }
+        buffer.frameLength = buffer.frameCapacity
+        for channel in UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList) {
+            if let data = channel.mData { memset(data, 0, Int(channel.mDataByteSize)) }
         }
+        return ConvertedAudio(buffer: buffer, startTime: time)
     }
 
     func finish() {
-        if let silence = silence() { continuation.yield(silence) }
-        continuation.finish()
-        let list = state.withLock {
-            $0.finished = true
-            let current = $0.mirrors
-            $0.mirrors.removeAll()
-            return current
+        let outputs = state.withLock { state -> ([AsyncStream<AnalyzerInput>.Continuation], AsyncStream<ConvertedAudio>.Continuation?)? in
+            guard !state.finished else { return nil }
+            state.finished = true
+            if let silence = Self.silence(after: state) {
+                state.samples?.yield(silence)
+                let input = silence.input
+                for mirror in state.mirrors { mirror.yield(input) }
+                continuation.yield(input)
+            }
+            defer { state.mirrors.removeAll() }
+            return (state.mirrors, state.samples.take())
         }
-        for mirror in list { mirror.finish() }
+        guard let (mirrors, samples) = outputs else { return }
+        continuation.finish()
+        samples?.finish()
+        for mirror in mirrors { mirror.finish() }
     }
     var stats: Stats { state.withLock { $0.stats } }
 }
@@ -317,9 +363,10 @@ nonisolated final class EngineSource: SpareSource, @unchecked Sendable {
             if status != noErr { log.error("couldn't select the mic (\(status)); using the system default input") }
         }
         let format = node.outputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.channelCount > 0,
+        guard format.sampleRate > 0, format.channelCount > 0, format.commonFormat == .pcmFormatFloat32,
+              !format.isInterleaved || format.channelCount == 1,
               let mono = AVAudioFormat(standardFormatWithSampleRate: format.sampleRate, channels: 1),
-              let converter = HostClockConverter(from: mono, to: analyzerFormat ?? mono) else {
+              let analyzerFormat, let converter = HostClockConverter(from: mono, to: analyzerFormat) else {
             throw DictationError.noMicrophone
         }
         if case .abandoned = phase.withLock({ $0 }) { throw DictationError.microphoneStuck }
@@ -336,7 +383,7 @@ nonisolated final class EngineSource: SpareSource, @unchecked Sendable {
         }
         engine.attach(sink)
         // The input node's own format: a sink doesn't convert. Its buffers are deinterleaved.
-        engine.connect(node, to: sink, format: format)
+        try engine.connectNode(node, to: sink, format: format)
         engine.prepare()
         return converter
     }
@@ -470,12 +517,12 @@ nonisolated final class HostClockConverter: Sendable {
     var inputFormat: AVAudioFormat { state.withLock { Unchecked(value: $0.converter.inputFormat) }.value }
 
     init?(from input: AVAudioFormat, to output: AVAudioFormat) {
-        guard let converter = AVAudioConverter(from: input, to: output) else { return nil }
+        guard ConvertedAudio.supports(output), let converter = AVAudioConverter(from: input, to: output) else { return nil }
         state = Mutex(State(converter: converter))
     }
 
     /// Nil once `finish()` has been called, or while the converter is still filling up.
-    func convert(_ buffer: AVAudioPCMBuffer, hostTime: UInt64) -> AnalyzerInput? {
+    func convert(_ buffer: AVAudioPCMBuffer, hostTime: UInt64) -> ConvertedAudio? {
         state.withLock { state in
             guard !state.ended else { return nil }
             if state.start == nil { state.start = CMClockMakeHostTimeFromSystemUnits(hostTime) }
@@ -492,7 +539,7 @@ nonisolated final class HostClockConverter: Sendable {
     }
 
     /// The audio still inside the converter. Later buffers are dropped.
-    func finish() -> AnalyzerInput? {
+    func finish() -> ConvertedAudio? {
         state.withLock { state in
             guard !state.ended else { return nil }
             state.ended = true
@@ -504,7 +551,7 @@ nonisolated final class HostClockConverter: Sendable {
     }
 
     private static func input(from state: inout State, capacity: AVAudioFrameCount,
-                              feed: @escaping (UnsafeMutablePointer<AVAudioConverterInputStatus>) -> AVAudioBuffer?) -> AnalyzerInput? {
+                              feed: @escaping (UnsafeMutablePointer<AVAudioConverterInputStatus>) -> AVAudioBuffer?) -> ConvertedAudio? {
         guard let start = state.start,
               let out = AVAudioPCMBuffer(pcmFormat: state.converter.outputFormat, frameCapacity: capacity) else { return nil }
         var error: NSError?
@@ -513,7 +560,7 @@ nonisolated final class HostClockConverter: Sendable {
         guard status != .error, out.frameLength > 0 else { return nil }
         let time = start + CMTime(value: CMTimeValue(state.frames), timescale: CMTimeScale(out.format.sampleRate))
         state.frames += AVAudioFramePosition(out.frameLength)
-        return AnalyzerInput(buffer: out, bufferStartTime: time)
+        return ConvertedAudio(buffer: out, startTime: time)
     }
 }
 
@@ -522,7 +569,7 @@ nonisolated final class HostClockConverter: Sendable {
 nonisolated enum SlowedAudio {
     static let speed = 0.94
 
-    static func stream(of audio: AsyncStream<AnalyzerInput>) -> AsyncStream<AnalyzerInput> {
+    static func stream(of audio: AsyncStream<ConvertedAudio>) -> AsyncStream<AnalyzerInput> {
         let (slowed, out) = AsyncStream.makeStream(of: AnalyzerInput.self, bufferingPolicy: .unbounded)
         let box = Unchecked(value: audio)
         Task.detached(priority: .userInitiated) {
@@ -530,7 +577,6 @@ nonisolated enum SlowedAudio {
             var converter: HostClockConverter?
             var relabelled: AVAudioFormat?
             for await input in box.value {
-                // `input.buffer` makes a new copy each time, so one is held while its memory is read.
                 let heard = input.buffer
                 let format = heard.format
                 if converter == nil {
@@ -548,9 +594,9 @@ nonisolated enum SlowedAudio {
                         if let a = source.mData, let b = target.mData { memcpy(b, a, Int(min(source.mDataByteSize, target.mDataByteSize))) }
                     }
                 }
-                if let slow = converter.convert(copy, hostTime: 0) { out.yield(slow) }
+                if let slow = converter.convert(copy, hostTime: 0) { out.yield(slow.input) }
             }
-            if let tail = converter?.finish() { out.yield(tail) }
+            if let tail = converter?.finish() { out.yield(tail.input) }
         }
         return slowed
     }

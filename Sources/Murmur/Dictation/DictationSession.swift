@@ -251,7 +251,9 @@ final class DictationSession {
         timings.source = source.name
         source.pipe.closeWithSilence(Self.closingSilence)
 
-        if engineKind.localModel != nil { localAudio = LocalAudio.collect(source.pipe.makeMirrorStream()) }
+        if engineKind.localModel != nil, let samples = source.pipe.takeSamples() {
+            localAudio = LocalAudio.collect(samples)
+        }
 
         opinionAnalyzer = await preparedOpinion
         let (analyzer, previewAnalyzer, hinglishAnalyzer, prepareDuration) = try await prepared
@@ -281,14 +283,14 @@ final class DictationSession {
                 return Recognition(self?.lead.text ?? "")
             }
         }
-        if let opinion, let opinionAnalyzer {
+        if let opinion, let opinionAnalyzer, let samples = source.pipe.takeSamples() {
             opinionCollector = Task {
                 var transcript = LiveTranscript()
                 for try await segment in spare?.opinionResults ?? TranscriptionEngine.results(of: opinion) { transcript.add(segment) }
                 return transcript
             }
             do {
-                try await opinionAnalyzer.start(inputSequence: SlowedAudio.stream(of: source.pipe.makeMirrorStream()))
+                try await opinionAnalyzer.start(inputSequence: SlowedAudio.stream(of: samples))
             } catch {
                 Self.log.error("second opinion didn't start (\(error, privacy: .public)); going without it")
                 opinionCollector?.cancel()
@@ -680,6 +682,7 @@ final class DictationSession {
     }
 
     private func begin(_ source: some AudioSource) async throws -> any AudioSource {
+        if engineKind.localModel != nil || engineKind == .voted { source.pipe.prepareSamples() }
         if let onMicLive {
             let live = Unchecked(value: onMicLive)
             source.pipe.onFirstBuffer { Task { @MainActor in live.value() } }

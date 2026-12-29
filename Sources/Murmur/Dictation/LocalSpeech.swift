@@ -1,7 +1,6 @@
 import AVFoundation
 import Foundation
 import Observation
-import Speech
 
 nonisolated enum LocalModel: String, Sendable, CaseIterable {
     case cohere, parakeet
@@ -71,7 +70,7 @@ nonisolated enum LocalAudio {
         return pcm.data
     }
 
-    static func collect(_ stream: AsyncStream<AnalyzerInput>) -> Task<Data?, Never> {
+    static func collect(_ stream: AsyncStream<ConvertedAudio>) -> Task<Data?, Never> {
         Task.detached(priority: .userInitiated) {
             var pcm = PCM()
             do {
@@ -87,7 +86,7 @@ nonisolated enum LocalAudio {
         }
     }
 
-    /// Keep Float32 PCM out of AnalyzerInput, which expects the speech module's specific format.
+    /// Convert the recognizer’s native format for the local helper without changing Apple's input.
     private struct PCM {
         private var converter: AVAudioConverter?
         private(set) var data = Data()

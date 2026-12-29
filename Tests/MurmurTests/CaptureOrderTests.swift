@@ -47,8 +47,8 @@ private func write(_ ring: SampleRing, blocks: Range<Int>, pause: UInt32 = 0) {
         var unbroken = true
         for input in inputs {
             if input.bufferStartTime != end { unbroken = false }
-            end = end + CMTime(value: CMTimeValue(input.buffer.frameLength), timescale: 16000)
-            frames += Int(input.buffer.frameLength)
+            end = end + input.bufferDuration
+            frames += Int(CMTimeConvertScale(input.bufferDuration, timescale: 16000, method: .default).value)
         }
         #expect(unbroken)
         #expect(frames >= released / 3)
@@ -67,8 +67,7 @@ private func write(_ ring: SampleRing, blocks: Range<Int>, pause: UInt32 = 0) {
     func convert(_ blocks: [Int]) throws -> [Int16] {
         let converter = try #require(HostClockConverter(from: input, to: output))
         var out: [Int16] = []
-        func take(_ made: AnalyzerInput?) {
-            // `AnalyzerInput.buffer` is a new copy each time, freed with the last reference to it.
+        func take(_ made: ConvertedAudio?) {
             guard let buffer = made?.buffer else { return }
             withExtendedLifetime(buffer) {
                 out += UnsafeBufferPointer(start: buffer.int16ChannelData![0], count: Int(buffer.frameLength))
@@ -96,9 +95,18 @@ private func write(_ ring: SampleRing, blocks: Range<Int>, pause: UInt32 = 0) {
     let forwarder = CaptureForwarder()
     let pipe = InputPipe()
     let format = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1)!
-    forwarder.start(HostClockConverter(from: format, to: format)!, into: pipe, meter: nil)
+    let output = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: true)!
+    forwarder.start(HostClockConverter(from: format, to: output)!, into: pipe, meter: nil)
     await forwarder.finish(through: 1000, atMost: .milliseconds(20))
     #expect(pipe.stats.inputs.isEmpty)
+}
+
+@Test func aMissingSpeechFormatCannotSendRawMicrophoneSamplesToSpeech() throws {
+    let raw = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
+    let buffer = try #require(AVAudioPCMBuffer(pcmFormat: raw, frameCapacity: 512))
+    buffer.frameLength = 512
+    #expect(HostClockConverter(from: raw, to: raw) == nil)
+    #expect(ConvertedAudio(buffer: buffer, startTime: .zero) == nil)
 }
 
 @Test func ringKeepsEverySampleInOrder() {
