@@ -87,7 +87,12 @@ struct Shortcut: Codable, Equatable {
 @Observable
 final class HotkeyManager {
     private(set) var shortcut: Shortcut
-    private(set) var isHeld = false
+    private var gesture = TalkGesture()
+    var handsFree: Bool { gesture.handsFree }
+    static let handsFreeKey = "handsFreeShortcuts"
+    static var handsFreeShortcuts: Bool {
+        MurmurPreferences.shared.object(forKey: handsFreeKey) as? Bool ?? true
+    }
     private(set) var registrationStatus: OSStatus?
     /// Murmur's deletes in flight. While it deletes words it typed with ⌫, the ⌫ and Esc
     /// hotkeys are off, so its own ⌫ reaches the app instead of starting over.
@@ -103,9 +108,8 @@ final class HotkeyManager {
     @ObservationIgnored private var cancelRefs: [EventHotKeyRef] = []
     @ObservationIgnored private var handlerRef: EventHandlerRef?
     @ObservationIgnored private var releaseWatchdog: Task<Void, Never>?
-    /// Set when `onPress` rejected the initial press, so Carbon key-repeat presses stay
-    /// ignored until `kEventHotKeyReleased` without entering held state or hijacking Esc/⌫.
-    @ObservationIgnored private var ignoredHold = false
+    @ObservationIgnored private var durationLimit: Task<Void, Never>?
+    @ObservationIgnored var onHandsFree: ((Bool) -> Void)?
     private(set) var isEnabled = true
     private var recordingShortcut = false
 
@@ -113,6 +117,7 @@ final class HotkeyManager {
     private static let mainID: UInt32 = 1
     private static let cancelID: UInt32 = 2
     private static let restartID: UInt32 = 3
+    private static let lockID: UInt32 = 4
     private static let defaultsKey = "hotkey"
     private static let log = Logger(subsystem: "io.github.garfield-oo7.Murmur", category: "hotkey")
 
@@ -162,24 +167,27 @@ final class HotkeyManager {
         return true
     }
 
-    /// Esc (cancel) and ⌫ (start over) only work while the dictation key is held, so
-    /// they're hotkeys just for that window. Registered with and without the shortcut's
-    /// modifiers, since those are usually still down.
+    /// Esc is active throughout recording. Keep Delete and Space available for ordinary
+    /// typing as soon as hands-free mode starts.
     private func updateCancelKeys() {
-        let active = isHeld && cancelKeySuspensions == 0
-        if active, cancelRefs.isEmpty {
-            for (key, hotkeyID) in [(kVK_Escape, Self.cancelID), (kVK_Delete, Self.restartID)] {
-                for modifiers in [0, shortcut.modifiers] {
-                    var ref: EventHotKeyRef?
-                    let id = EventHotKeyID(signature: Self.signature, id: hotkeyID)
-                    if RegisterEventHotKey(UInt32(key), modifiers, id, GetApplicationEventTarget(), 0, &ref) == noErr, let ref {
-                        cancelRefs.append(ref)
-                    }
+        cancelRefs.forEach { UnregisterEventHotKey($0) }
+        cancelRefs.removeAll()
+        guard gesture.recording else { return }
+        var keys = [(kVK_Escape, Self.cancelID)]
+        if !handsFree {
+            if cancelKeySuspensions == 0 { keys.append((kVK_Delete, Self.restartID)) }
+            if Self.handsFreeShortcuts && shortcut.keyCode != UInt32(kVK_Space) {
+                keys.append((kVK_Space, Self.lockID))
+            }
+        }
+        for (key, hotkeyID) in keys {
+            for modifiers in Set([0, shortcut.modifiers]) {
+                var ref: EventHotKeyRef?
+                let id = EventHotKeyID(signature: Self.signature, id: hotkeyID)
+                if RegisterEventHotKey(UInt32(key), modifiers, id, GetApplicationEventTarget(), 0, &ref) == noErr, let ref {
+                    cancelRefs.append(ref)
                 }
             }
-        } else if !active {
-            cancelRefs.forEach { UnregisterEventHotKey($0) }
-            cancelRefs.removeAll()
         }
     }
 
@@ -208,22 +216,39 @@ final class HotkeyManager {
     isolated deinit { stop() }
 
     private func unregisterMain() {
-        let wasHeld = isHeld
         if let hotKeyRef { UnregisterEventHotKey(hotKeyRef) }
         hotKeyRef = nil
         registrationStatus = nil
-        ignoredHold = false
-        releaseHold()
-        if wasHeld {
-            onCancel?()
-        }
-    }
-
-    private func releaseHold() {
+        send(.cancel)
+        gesture = TalkGesture()
         releaseWatchdog?.cancel()
         releaseWatchdog = nil
-        isHeld = false
-        updateCancelKeys()
+    }
+
+    func send(_ event: TalkGesture.Event) {
+        if !isEnabled && (event == .press || event == .toggle) { return }
+        let previous = gesture
+        let action = gesture.handle(event, shortcuts: Self.handsFreeShortcuts)
+        if action == .start && onPress?() != true { _ = gesture.handle(.stopped) }
+        if previous.keyDown != gesture.keyDown {
+            if gesture.keyDown { startReleaseWatchdog() } else {
+                releaseWatchdog?.cancel()
+                releaseWatchdog = nil
+            }
+        }
+        if previous.handsFree != gesture.handsFree { onHandsFree?(handsFree) }
+        if previous.recording != gesture.recording || previous.handsFree != handsFree { updateCancelKeys() }
+        if previous.recording != gesture.recording {
+            durationLimit?.cancel()
+            if gesture.recording {
+                durationLimit = Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(20 * 60))
+                    if !Task.isCancelled { self?.send(.finish) }
+                }
+            }
+        }
+        if action == .finish { onRelease?() }
+        if action == .cancel { onCancel?() }
     }
 
     /// Fallback release detector for when Secure Event Input (password fields, secure
@@ -238,21 +263,15 @@ final class HotkeyManager {
         releaseWatchdog = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(150))
-                guard let self, !Task.isCancelled, self.isHeld || self.ignoredHold else { return }
+                guard let self, !Task.isCancelled, self.gesture.keyDown else { return }
                 if CGEventSource.keyState(.combinedSessionState, key: keyCode) {
                     sawDown = true
                     consecutiveUp = 0
                 } else {
                     consecutiveUp += 1
                     if sawDown && consecutiveUp >= 2 {
-                        if self.ignoredHold {
-                            self.ignoredHold = false
-                            self.releaseWatchdog = nil
-                            return
-                        }
                         Self.log.notice("hotkey release missed (physical key up); synthesizing release")
-                        self.releaseHold()
-                        self.onRelease?()
+                        self.send(.release)
                         return
                     }
                 }
@@ -288,38 +307,12 @@ final class HotkeyManager {
 
     private func handle(id: UInt32, pressed: Bool) {
         switch (id, pressed) {
-        case (Self.mainID, true):
-            // Key repeat can re-send "pressed" while held; act on the first only.
-            guard !isHeld, !ignoredHold else { return }
-            // Only enter held state and hijack Esc/⌫ if the controller accepted the press.
-            guard onPress?() == true else {
-                ignoredHold = true
-                startReleaseWatchdog()
-                return
-            }
-            isHeld = true
-            updateCancelKeys()
-            startReleaseWatchdog()
-        case (Self.mainID, false):
-            if ignoredHold {
-                ignoredHold = false
-                releaseWatchdog?.cancel()
-                releaseWatchdog = nil
-                return
-            }
-            guard isHeld else { return }
-            releaseHold()
-            onRelease?()
-        case (Self.cancelID, true):
-            guard isHeld else { return }
-            // The main key is still physically down; ignore its release.
-            releaseHold()
-            onCancel?()
+        case (Self.mainID, _): send(pressed ? .press : .release)
+        case (Self.cancelID, true): send(.cancel)
+        case (Self.lockID, true): send(.lock)
         case (Self.restartID, true):
-            guard isHeld else { return }
-            onRestart?()
-        default:
-            break
+            if gesture.recording && !handsFree { onRestart?() }
+        default: break
         }
     }
 }

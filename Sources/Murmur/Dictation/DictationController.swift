@@ -19,7 +19,26 @@ final class DictationController {
         didSet { if state != oldValue { onStateChange?(state) } }
     }
     @ObservationIgnored var onStateChange: ((State) -> Void)?
+    @ObservationIgnored var onIdle: (() -> Void)?
     private(set) var lastTranscript: String?
+    var recoverableText: String? {
+        lastTranscript ?? history.recent.first(where: { !$0.text.isEmpty })?.text
+    }
+
+    func pasteLast() {
+        guard !isSuspended, state == .idle, let text = recoverableText else { return }
+        state = .finalizing
+        lastError = nil
+        Task {
+            defer { reset() }
+            guard !isSuspended else { return }
+            do {
+                try await TextInserter.insert(text, holding: [], releasedAt: .now, evidence: .init())
+            } catch {
+                fail(message: error.localizedDescription)
+            }
+        }
+    }
     private(set) var lastError: String?
 
     /// Holds shorter than this are treated as accidental taps.
@@ -567,6 +586,7 @@ final class DictationController {
             targetApp = NSWorkspace.shared.frontmostApplication ?? pending.app
             startSession()
         } else {
+            onIdle?()
             Task { await prepareSpare() }
         }
         relaunchIfMicrophoneStuck()

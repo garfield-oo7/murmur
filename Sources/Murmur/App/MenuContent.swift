@@ -9,13 +9,22 @@ struct MenuContent: View {
         let permissions = model.permissions
 
         Text(status).onAppear { permissions.refresh() }
+        if model.hotkey.handsFree {
+            Button("Finish Dictation") { model.hotkey.send(.finish) }
+            Button("Cancel Dictation") { model.hotkey.send(.cancel) }
+        } else if dictation.state == .idle {
+            Button("Dictate Hands-Free") { model.hotkey.send(.toggle) }
+                .disabled(!model.hotkey.isRegistered)
+        }
         if let error = dictation.lastError {
             Text("⚠︎ \(error)")
         }
-        if let text = dictation.lastTranscript {
+        if let text = dictation.recoverableText {
             Divider()
             Text("Last: \(Self.menuTitle(text))")
             Button("Copy Last Dictation") { Self.copy(text) }
+            Button("Paste Last Dictation") { dictation.pasteLast() }
+                .disabled(dictation.state != .idle)
         }
         Button("Dictation History…") { model.showHistory() }
         let recent = dictation.history.recent.filter { !$0.text.isEmpty }
@@ -86,7 +95,7 @@ struct MenuContent: View {
         return switch model.dictation.state {
         case .idle: "Hold \(hotkey.displayName) to dictate"
         case .starting: "Starting microphone…"
-        case .listening: "Listening…"
+        case .listening: hotkey.handsFree ? "Listening hands-free" : "Listening…"
         case .finalizing: "Transcribing…"
         }
     }

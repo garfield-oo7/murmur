@@ -25,6 +25,10 @@ final class AppModel {
         hotkey.onRelease = { [dictation] in dictation.keyUp() }
         hotkey.onCancel = { [dictation] in dictation.cancel() }
         hotkey.onRestart = { [dictation] in dictation.restart() }
+        hotkey.onHandsFree = { [dictation] enabled in dictation.pill.setHandsFree(enabled) }
+        dictation.pill.onFinish = { [weak hotkey] in hotkey?.send(.finish) }
+        dictation.pill.onCancel = { [weak hotkey] in hotkey?.send(.cancel) }
+        dictation.onIdle = { [weak hotkey] in hotkey?.send(.stopped) }
         dictation.suspendCancelKeys = { [weak hotkey] in hotkey?.suspendCancelKeys($0) }
         dictation.onError = { [weak self] error in
             switch error {

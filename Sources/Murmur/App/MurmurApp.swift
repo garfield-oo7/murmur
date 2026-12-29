@@ -54,8 +54,9 @@ struct MurmurApp: App {
         MenuBarExtra {
             MenuContent(model: appDelegate.model)
         } label: {
-            Image(systemName: appDelegate.model.dictation.state == .idle ? "mic" : "mic.fill")
-                .accessibilityLabel("Murmur")
+            let model = appDelegate.model
+            Image(systemName: model.dictation.state == .idle ? "waveform" : model.hotkey.handsFree ? "mic.badge.plus" : "mic.fill")
+                .accessibilityLabel(model.dictation.state == .idle ? "Murmur" : "Murmur is dictating")
         }
     }
 }
